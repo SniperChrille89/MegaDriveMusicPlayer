@@ -795,7 +795,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
       return 0;
     }
     case WM_EXPORT_PROGRESS:{
-      if(exportBusy.load())showStatus(L"Exporting 7-channel WAV stems: "+std::to_wstring(unsigned(wp))+L"%...");
+      if(exportBusy.load())showStatus(L"Exporting 7-channel WAV stems: "+std::to_wstring(static_cast<unsigned>(w))+L"%...");
       return 0;
     }
     case WM_EXPORT_DONE:{
