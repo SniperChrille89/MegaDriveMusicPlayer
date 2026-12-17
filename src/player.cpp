@@ -116,7 +116,7 @@ static void openStemExportDialog(){
     exportDialogTrack=selected;
     HWND dialog=CreateWindowExW(WS_EX_DLGMODALFRAME,L"MDAChannelExportDialog",
        L"Export 7 Channel WAVs",WS_CAPTION|WS_SYSMENU|WS_VISIBLE,
-       CW_USEDEFAULT,CW_USEDEFAULT,395,195,windowHandle,nullptr,h,nullptr);
+       CW_USEDEFAULT,CW_USEDEFAULT,395,265,windowHandle,nullptr,h,nullptr);
     if(!dialog){
         MessageBoxW(windowHandle,L"Could not create the WAV export window.",
                     L"Export channel WAVs",MB_OK|MB_ICONERROR);
@@ -128,6 +128,7 @@ static void openStemExportDialog(){
 }
 static LRESULT CALLBACK exportDialogProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     constexpr int minuteId=5101,secondId=5102,exportId=5103;
+    constexpr int fadeNoneId=5104,fade3Id=5105,fade5Id=5106;
     if(msg==WM_CREATE){
         CreateWindowW(L"STATIC",L"Length (minutes / seconds):",WS_CHILD|WS_VISIBLE,
           18,17,280,20,hwnd,nullptr,nullptr,nullptr);
@@ -136,12 +137,21 @@ static LRESULT CALLBACK exportDialogProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
         CreateWindowW(L"STATIC",L":",WS_CHILD|WS_VISIBLE,89,48,10,20,hwnd,nullptr,nullptr,nullptr);
         CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"00",WS_CHILD|WS_VISIBLE|ES_NUMBER|ES_AUTOHSCROLL,
           104,43,65,27,hwnd,(HMENU)(INT_PTR)secondId,nullptr,nullptr);
-        CreateWindowW(L"STATIC",L"Stereo PCM, 44,100 Hz, 16 bit. One folder per song.",
-          WS_CHILD|WS_VISIBLE,18,81,352,25,hwnd,nullptr,nullptr,nullptr);
+        CreateWindowW(L"STATIC",L"Final fade-out (included in total length):",
+          WS_CHILD|WS_VISIBLE,18,81,352,20,hwnd,nullptr,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"None",WS_CHILD|WS_VISIBLE|WS_GROUP|BS_AUTORADIOBUTTON,
+          18,104,110,22,hwnd,(HMENU)(INT_PTR)fadeNoneId,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"3 seconds",WS_CHILD|WS_VISIBLE|BS_AUTORADIOBUTTON,
+          134,104,114,22,hwnd,(HMENU)(INT_PTR)fade3Id,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"5 seconds",WS_CHILD|WS_VISIBLE|BS_AUTORADIOBUTTON,
+          250,104,114,22,hwnd,(HMENU)(INT_PTR)fade5Id,nullptr,nullptr);
+        SendMessageW(GetDlgItem(hwnd,fade5Id),BM_SETCHECK,BST_CHECKED,0);
+        CreateWindowW(L"STATIC",L"Stereo PCM, 44,100 Hz, 16 bit. Seven synchronized stems.",
+          WS_CHILD|WS_VISIBLE,18,143,356,24,hwnd,nullptr,nullptr,nullptr);
         CreateWindowW(L"BUTTON",L"Export",WS_CHILD|WS_VISIBLE|BS_DEFPUSHBUTTON,
-          18,115,150,29,hwnd,(HMENU)(INT_PTR)exportId,nullptr,nullptr);
+          18,181,150,29,hwnd,(HMENU)(INT_PTR)exportId,nullptr,nullptr);
         CreateWindowW(L"BUTTON",L"Cancel",WS_CHILD|WS_VISIBLE,
-          184,115,150,29,hwnd,(HMENU)(INT_PTR)IDCANCEL,nullptr,nullptr);
+          184,181,150,29,hwnd,(HMENU)(INT_PTR)IDCANCEL,nullptr,nullptr);
         return 0;
     }
     if(msg==WM_COMMAND){
@@ -154,6 +164,13 @@ static LRESULT CALLBACK exportDialogProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
             const int m=_wtoi(mins),ss=_wtoi(secs);
             if(m<0||m>60||ss<0||ss>=60||m*60+ss<=0||m*60+ss>3600){
                 MessageBoxW(hwnd,L"Choose a duration from 0:01 to 60:00.",L"Invalid duration",MB_OK|MB_ICONWARNING);
+                return 0;
+            }
+            const unsigned fade=SendMessageW(GetDlgItem(hwnd,fadeNoneId),BM_GETCHECK,0,0)==BST_CHECKED?0u:
+                (SendMessageW(GetDlgItem(hwnd,fade3Id),BM_GETCHECK,0,0)==BST_CHECKED?3u:5u);
+            if(unsigned(m*60+ss)<fade){
+                MessageBoxW(hwnd,L"Total duration must be at least as long as the chosen fade-out.",
+                            L"Invalid fade-out duration",MB_OK|MB_ICONWARNING);
                 return 0;
             }
             if(exportBusy.exchange(true))return 0;
@@ -169,12 +186,13 @@ static LRESULT CALLBACK exportDialogProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
             mda::StemExportSettings opt;
             opt.rom=*rom;opt.musicId=romTracks[idx].command;
             opt.region=selectedRegion.load();opt.durationSeconds=unsigned(m*60+ss);
+            opt.fadeOutSeconds=fade;
             std::wstring title=safeExportFolder(widenAscii(romTracks[idx].label));
             opt.destination=std::filesystem::path(appDirectory())/title;
             for(int i=0;i<4;i++)opt.gains[i]=volumePercent[i].load();
             exportDialogTrack=-1;
             DestroyWindow(hwnd);
-            showStatus(L"Exporting 7 synchronized WAV stems ("+std::to_wstring(opt.durationSeconds/60)+L":"+(opt.durationSeconds%60<10?L"0":L"")+std::to_wstring(opt.durationSeconds%60)+L")...");
+            showStatus(L"Exporting 7 synchronized WAV stems ("+std::to_wstring(opt.durationSeconds/60)+L":"+(opt.durationSeconds%60<10?L"0":L"")+std::to_wstring(opt.durationSeconds%60)+L", fade "+std::to_wstring(opt.fadeOutSeconds)+L"s)...");
             const HWND recipient=windowHandle;
             std::thread([opt=std::move(opt),recipient]() mutable {
                 const auto r=mda::exportSonic3KStems(opt,[recipient,last=101u](unsigned percent) mutable {

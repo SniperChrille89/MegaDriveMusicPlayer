@@ -141,6 +141,13 @@ if(BUILD_TESTING)
     add_test(NAME original_40_step_fade_3s_5s_steady_after_loops COMMAND mda_test_original_fade_clock)
 endif()
 
+if(BUILD_TESTING)
+    add_executable(mda_test_stem_fade_schedule tests/test_stem_fade_schedule.cpp)
+    target_include_directories(mda_test_stem_fade_schedule PRIVATE src)
+    target_compile_features(mda_test_stem_fade_schedule PRIVATE cxx_std_17)
+    add_test(NAME wav_stem_fade_end_timing COMMAND mda_test_stem_fade_schedule)
+endif()
+
 if(NOT WIN32)
     message(STATUS "Non-Windows host: building portable CPU/bus tests only")
     return()
@@ -166,4 +173,3 @@ else()
     target_link_options(MegaDriveAudio PRIVATE -municode)
 endif()
 set_target_properties(MegaDriveAudio PROPERTIES OUTPUT_NAME "MegaDriveAudio")
-

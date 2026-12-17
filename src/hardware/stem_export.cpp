@@ -1,5 +1,6 @@
 #include "stem_export.h"
 #include "rom_audio.h"
+#include "stem_fade_schedule.h"
 #include "../engine.h"
 #include <array>
 #include <algorithm>
@@ -31,7 +32,7 @@ StemExportResult exportSonic3KStems(const StemExportSettings& opt,
     StemExportResult result;
     if(opt.rom.empty()||opt.destination.empty() ||
        (opt.region!=50&&opt.region!=60) ||
-       opt.durationSeconds==0||opt.durationSeconds>3600){
+       !StemFadeSchedule::valid(opt.durationSeconds,opt.fadeOutSeconds)){
         result.error="Invalid ROM, destination, duration or region";return result;
     }
     const uint32_t total=opt.durationSeconds*44100u;
@@ -50,14 +51,28 @@ StemExportResult exportSonic3KStems(const StemExportSettings& opt,
         engine.setVolumes(opt.gains[0],opt.gains[1],opt.gains[2],opt.gains[3]);
         engine.setRegion(opt.region);
         engine.setTimingProfile(0);
+        // The same Z80 and YM2612 instance plays the entire export.  An
+        // original $E1 command is sent ONCE, before the scheduled video frame;
+        // it is not applied later as PCM gain to the separate WAV stems.
+        const auto schedule=StemFadeSchedule::create(opt.durationSeconds,opt.fadeOutSeconds,opt.region);
+        unsigned generatedVideoFrames=0;
+        bool fadeSent=false;
         bool first=true;
         constexpr unsigned block=512;
         std::array<int16_t,block*14> pcm{};
         std::array<std::array<int16_t,block*2>,7> stemPcm{};
         while(result.frames<total){
-            // Build only the next 5 video frames (83/100 ms).
-            // No reloading ROM, no YM chip reset, no repeated song runs.
-            auto chunk=session.advanceFrames(5);
+            // Advance in blocks no longer than five video frames, splitting
+            // precisely at the fade boundary.  Never restart the driver.
+            if(schedule.enabled() && !fadeSent && generatedVideoFrames>=schedule.onsetFrame){
+                session.beginFade(opt.fadeOutSeconds); // native Sonic 3K $E1
+                fadeSent=true;
+            }
+            unsigned nextFrames=5;
+            if(schedule.enabled() && !fadeSent && generatedVideoFrames<schedule.onsetFrame)
+                nextFrames=std::min(nextFrames,schedule.onsetFrame-generatedVideoFrames);
+            auto chunk=session.advanceFrames(nextFrames);
+            generatedVideoFrames+=nextFrames;
             if(!chunk.error.empty()) throw std::runtime_error(chunk.error);
             if(chunk.totalSamples<=engine.position() && !first)
                 throw std::runtime_error("ROM stream clock did not advance");

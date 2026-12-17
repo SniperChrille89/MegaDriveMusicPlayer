@@ -12,6 +12,7 @@ struct StemExportSettings {
     uint8_t musicId=1;
     int region=50;
     unsigned durationSeconds=180;
+    unsigned fadeOutSeconds=5; // 0 (none), 3 (track change), or 5 (Stop); INCLUDED in duration
     std::filesystem::path destination;
     std::array<int,4> gains{{75,120,110,100}}; // PSG, FM, DAC, master
 };
