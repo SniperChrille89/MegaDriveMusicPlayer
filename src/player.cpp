@@ -60,6 +60,7 @@ static std::thread audioThread;
 static const int CTRL_OPEN=101,CTRL_PLAY=102,CTRL_PREV=103,CTRL_NEXT=104,CTRL_STOP=106,CTRL_LIST=105,CTRL_PSG=201,CTRL_FM=202,CTRL_DAC=203,CTRL_MASTER=204,CTRL_PAL=301,CTRL_NTSC=302,CTRL_PROFILE=303,CTRL_COMBINED=304,CTRL_LOWPASS=305,CTRL_FILTER_STRENGTH=306,CTRL_OPEN_ROM=307,CTRL_ROM_LIST=308,CTRL_EXPORT_STEMS=309;
 static const UINT WM_STATUS=WM_APP+10;
 static const UINT WM_EXPORT_DONE=WM_APP+45;
+static const UINT WM_EXPORT_PROGRESS=WM_APP+46;
 static std::wstring appDirectory();
 static std::wstring widenAscii(const std::string&);
 static void showStatus(const std::wstring&);
@@ -173,10 +174,12 @@ static LRESULT CALLBACK exportDialogProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
             for(int i=0;i<4;i++)opt.gains[i]=volumePercent[i].load();
             exportDialogTrack=-1;
             DestroyWindow(hwnd);
-            showStatus(L"Exporting 7 synchronized WAV stems...");
+            showStatus(L"Exporting 7 synchronized WAV stems ("+std::to_wstring(opt.durationSeconds/60)+L":"+(opt.durationSeconds%60<10?L"0":L"")+std::to_wstring(opt.durationSeconds%60)+L")...");
             const HWND recipient=windowHandle;
             std::thread([opt=std::move(opt),recipient]() mutable {
-                const auto r=mda::exportSonic3KStems(opt);
+                const auto r=mda::exportSonic3KStems(opt,[recipient,last=101u](unsigned percent) mutable {
+                    if(percent%5==0 && percent!=last){last=percent;PostMessageW(recipient,WM_EXPORT_PROGRESS,percent,0);}
+                });
                 const std::wstring msg=r.ok?(L"Export completed: "+opt.destination.wstring()):
                      (L"Export failed: "+std::wstring(r.error.begin(),r.error.end()));
                 auto text=new std::wstring(msg);
@@ -789,6 +792,10 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
           SendMessageW(listHandle,LB_SETCURSEL,i,0);
         }
       }
+      return 0;
+    }
+    case WM_EXPORT_PROGRESS:{
+      if(exportBusy.load())showStatus(L"Exporting 7-channel WAV stems: "+std::to_wstring(unsigned(wp))+L"%...");
       return 0;
     }
     case WM_EXPORT_DONE:{

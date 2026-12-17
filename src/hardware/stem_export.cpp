@@ -39,8 +39,8 @@ StemExportResult exportSonic3KStems(const StemExportSettings& opt,
     try{
         std::filesystem::create_directories(opt.destination);
         for(int i=0;i<7;i++){
-            auto path=opt.destination/names[i];
-            // Truncate prior export with the same title.
+            auto path=opt.destination/(std::string(names[i])+".partial");
+            // Never expose an unfinished export as a valid WAV.
             files[i].open(path,std::ios::binary|std::ios::trunc);
             if(!files[i]) throw std::runtime_error("Failed to create WAV file");
             wavHeader(files[i],total);
@@ -59,6 +59,8 @@ StemExportResult exportSonic3KStems(const StemExportSettings& opt,
             // No reloading ROM, no YM chip reset, no repeated song runs.
             auto chunk=session.advanceFrames(5);
             if(!chunk.error.empty()) throw std::runtime_error(chunk.error);
+            if(chunk.totalSamples<=engine.position() && !first)
+                throw std::runtime_error("ROM stream clock did not advance");
             if(first){
                 std::string err;
                 if(!engine.load(chunk.vgm,err))throw std::runtime_error(err);
@@ -74,6 +76,7 @@ StemExportResult exportSonic3KStems(const StemExportSettings& opt,
                 const unsigned n=static_cast<unsigned>(std::min<uint64_t>(
                   {block,uint64_t(total-result.frames),chunk.totalSamples-engine.position()}));
                 if(!n)break;
+                if(engine.isFinished()) throw std::runtime_error("ROM playback engine stopped unexpectedly");
                 engine.renderStems(pcm.data(),int(n));
                 for(int k=0;k<7;k++){
                     for(unsigned f=0;f<n;f++){
@@ -86,16 +89,33 @@ StemExportResult exportSonic3KStems(const StemExportSettings& opt,
                     if(!files[k])throw std::runtime_error("WAV file write failed");
                 }
                 result.frames+=n;
+                if(engine.isFinished() && result.frames<total)
+                    throw std::runtime_error("ROM playback engine stopped before requested length");
             }
             if(progress)progress(unsigned(result.frames*100/total));
         }
-        for(auto& f:files){f.flush();if(!f)throw std::runtime_error("WAV write error");}
+        if(result.frames!=total) throw std::runtime_error("Export produced fewer PCM frames than requested");
+        for(auto& f:files){f.flush();if(!f)throw std::runtime_error("WAV write error");f.close();}
+        const uintmax_t expectedSize=44ull+uint64_t(total)*4ull;
+        for(const auto* name:names){
+            const auto temp=opt.destination/(std::string(name)+".partial");
+            if(std::filesystem::file_size(temp)!=expectedSize)
+                throw std::runtime_error("WAV file size does not match requested duration");
+        }
+        // Publish the seven complete files only after all seven pass validation.
+        for(const auto* name:names){
+            const auto temp=opt.destination/(std::string(name)+".partial");
+            const auto final=opt.destination/name;
+            std::error_code ec;
+            std::filesystem::remove(final,ec);
+            std::filesystem::rename(temp,final);
+        }
         result.ok=true;
     }catch(const std::exception& e){result.error=e.what();}
     for(auto& f:files)if(f.is_open())f.close();
     if(!result.ok){
         // Avoid leaving corrupt, misleading 'complete' files.
-        for(const auto* name:names){std::error_code ec;std::filesystem::remove(opt.destination/name,ec);}
+        for(const auto* name:names){std::error_code ec;std::filesystem::remove(opt.destination/(std::string(name)+".partial"),ec);}
     }
     return result;
 }

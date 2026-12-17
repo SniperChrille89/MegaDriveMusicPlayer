@@ -142,7 +142,7 @@ struct Sonic3KStream::Impl {
         if(first) {
             out.assign(0x40,0);
             out[0]='V';out[1]='g';out[2]='m';out[3]=' ';
-            put32(out,8,0x150);put32(out,0x0c,clock);
+            put32(out,8,0x150);put32(out,0x0c,clock);put32(out,0x24,uint32_t(hz));
             put32(out,0x2c,ymClock);put32(out,0x34,0x0c);
         }
         for(const auto& w:bus.trace()) {
