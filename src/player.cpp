@@ -41,6 +41,8 @@ static std::vector<mda::RomTrack> romTracks;
 static bool romListMode=false;
 static bool romScanOnly=false; // ROM catalog is available, but this sound driver cannot run yet
 static std::atomic<bool> romModeActive{false};
+// ROM/source changes require an audio-thread reset, not the normal musical Stop fade.
+static std::atomic<uint64_t> sourceResetRequest{0}, sourceResetDone{0};
 static std::shared_ptr<const std::vector<uint8_t>> openedRom;
 static std::mutex romMutex;
 static std::wstring romTitle;
@@ -288,6 +290,20 @@ static bool readFile(const std::wstring& filename,std::vector<uint8_t>& bytes){
 }
 static void showStatus(const std::wstring& str){SetWindowTextW(statusHandle,str.c_str());}
 static void requestSong(int i){ if(i>=0 && !(romListMode && romScanOnly)){requested=i;pauseRequested=false;PostMessageW(windowHandle,WM_STATUS,0,0);} }
+// Only the audio worker owns waveOut, the active Z80 session and the synthesizer.
+// A source replacement is therefore acknowledged by that worker before the UI
+// changes its shared ROM, song array and catalog. The normal Stop fade remains
+// untouched for ordinary song changes.
+static bool resetAudioForSourceChange(){
+    const uint64_t ticket=sourceResetRequest.fetch_add(1)+1;
+    for(int tries=0; tries<1000 && running.load(); ++tries){
+        if(sourceResetDone.load(std::memory_order_acquire)>=ticket)return true;
+        Sleep(5);
+    }
+    MessageBoxW(windowHandle,L"Audio engine did not finish resetting. The previous ROM has been kept.",
+                L"ROM change",MB_OK|MB_ICONWARNING);
+    return false;
+}
 static void openSong(){
   wchar_t filename[32768]{};
   OPENFILENAMEW ofn{};ofn.lStructSize=sizeof ofn;ofn.hwndOwner=windowHandle;
@@ -296,6 +312,7 @@ static void openSong(){
   ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_HIDEREADONLY;
   if(!GetOpenFileNameW(&ofn))return;
   if(romListMode){
+    if(!resetAudioForSourceChange())return;
     romListMode=false;romScanOnly=false;romModeActive=false;romTracks.clear();
     SendMessageW(listHandle,LB_RESETCONTENT,0,0);
     {std::lock_guard<std::mutex> lock(songsMutex);songs.clear();}
@@ -358,8 +375,9 @@ static void openRom(){
         // table can't be validated: show the ROM metadata, not fake tracks.
         scanReason+=L"\nNo verified music commands were discovered.";
     }
-    // Switch to the selected ROM after its basic format checks have passed.
-    stopRequested=true;
+    // Hard-reset the old ROM session and waveOut queue before changing its
+    // catalog. A source change must not invoke the original musical fade.
+    if(!resetAudioForSourceChange())return;
     requested=-1;
     pauseRequested=false;
     romListMode=true;
@@ -455,6 +473,32 @@ static void audioWorker(){
   uint64_t lastCheckpoint=0;
   int outputCount=0;
   while(running){
+    const uint64_t resetTicket=sourceResetRequest.load(std::memory_order_acquire);
+    if(resetTicket!=sourceResetDone.load(std::memory_order_relaxed)){
+      // Drop previously queued PCM immediately: playing another ROM must
+      // never leak notes or carry over synth state from the previous game.
+      waveOutReset(wo);
+      for(auto& b:buffers)b.header.dwFlags|=WHDR_DONE;
+      engine=MegaDriveEngine{};
+      loaded=false;pending=-1;current=-1;
+      requested=-1;nextRequested=false;prevRequested=false;
+      stopRequested=false;pauseRequested=false;pauseState=false;
+      romFadeUiActive=false;
+      loadedVgm.clear();checkpoints.clear();lastCheckpoint=0;
+      playDuration=0;playPosition=0;playLoopStart=UINT64_MAX;
+#ifdef MDA_ROM_AUDIO_ENABLED
+      // Finish the old asynchronous render jobs before releasing the Z80
+      // session; they retain a shared_ptr until their work completes.
+      if(romJobRunning){romJob.wait();romJob.get();romJobRunning=false;}
+      if(extending){extendJob.wait();extendJob.get();extending=false;}
+      romStream.reset();activeRomStream=false;
+      romFadePending=false;romFadeComplete=false;romFadeEnd=0;
+      streamTotalSamples=0;++streamEpoch;
+      romJobIndex=-1;
+#endif
+      sourceResetDone.store(resetTicket,std::memory_order_release);
+      continue;
+    }
     engine.setRegion(selectedRegion.load());
     engine.setTimingProfile(selectedTimingProfile.load());
     engine.setYamahaCombined(combinedYamaha.load());
