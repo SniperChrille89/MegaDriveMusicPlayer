@@ -26,7 +26,7 @@ void SoundBus::loadZ80(const uint8_t* source, size_t count, uint16_t start) {
 uint8_t SoundBus::z80Read(uint16_t a) const {
     if (a < 0x4000) return ram_[a & 0x1fff];
     if (a >= 0x8000) return romRead(z80BankBase() | (a & 0x7fff));
-    if (a >= 0x4000 && a < 0x6000) return ymPorts_[a & 3];
+    if (a >= 0x4000 && a < 0x6000) return ymStatusReads_ ? 0 : ymPorts_[a & 3];
     return 0xff;
 }
 void SoundBus::emit(Chip chip, uint16_t port, uint8_t value) {

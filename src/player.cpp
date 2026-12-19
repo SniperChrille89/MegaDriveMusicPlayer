@@ -363,8 +363,17 @@ static void openRom(){
         scanOnly=true;
         scanReason+=L"\nROM audio backend disabled in this build.";
 #endif
+    }else if(inspected.family==mda::SonicRomFamily::Sonic2){
+        const auto image=mda::findSonic2Z80Bootstrap(bytes);
+        if(!image.found){
+            scanOnly=true;
+            scanReason=L"Sonic 2 Saxman bootstrap not recognized: "+widenAscii(image.message);
+        }
+#ifndef MDA_ROM_AUDIO_ENABLED
+        scanOnly=true;
+        scanReason+=L"\nROM audio backend disabled in this build.";
+#endif
     }else if(inspected.family==mda::SonicRomFamily::Sonic1 ||
-             inspected.family==mda::SonicRomFamily::Sonic2 ||
              inspected.family==mda::SonicRomFamily::Unknown){
         scanOnly=true;
         scanReason=L"This ROM's original sound driver is not implemented yet.";

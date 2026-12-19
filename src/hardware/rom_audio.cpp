@@ -3,6 +3,7 @@
 #include "rom_catalog.h"
 #include "fade_transition.h"
 #include "original_fade_clock.h"
+#include "sonic2_fade_clock.h"
 #include <atomic>
 #include "z80_driver.h"
 #include "vgm_trace.h"
@@ -16,16 +17,19 @@ RomAudioResult renderSonic3KRom(const std::vector<uint8_t>& rom, uint8_t musicId
     if (rom.empty() || seconds==0 || seconds>300 || (region!=50 && region!=60)) {
         result.error="Invalid ROM, duration, or region"; return result;
     }
-    auto image=(inspectRom(rom).family==SonicRomFamily::Sonic3 ? findSonic3StandaloneZ80Bootstrap(rom) : findSonic3KZ80Bootstrap(rom));
+    const auto family=inspectRom(rom).family;
+    auto image=(family==SonicRomFamily::Sonic2 ? findSonic2Z80Bootstrap(rom) :
+                family==SonicRomFamily::Sonic3 ? findSonic3StandaloneZ80Bootstrap(rom) : findSonic3KZ80Bootstrap(rom));
     if(!image.found) {result.error="No supported Sonic 3K sound driver found: "+image.message;return result;}
     try {
         SoundBus bus;
         Z80Driver cpu(bus);
         cpu.load(image.initialRam.data(),image.initialRam.size());
+        bus.emulateYmStatusReads(family==SonicRomFamily::Sonic2);
         bus.loadRom(rom.data(),rom.size());
         cpu.runCycles(500000);
-        bus.z80Write(0x1c0a,musicId); // Sonic 3K zMusicNumber
-        bus.z80Write(0x1c02,region==50?1:0); // original Z80 PAL flag
+        bus.z80Write(family==SonicRomFamily::Sonic2?0x1b88:0x1c0a,musicId);
+        bus.z80Write(family==SonicRomFamily::Sonic2?0x1b97:0x1c02,region==50?1:0);
         // 3,546,895 Hz nominal PAL clock; NTSC clock approx. 3,579,545 Hz.
         const uint32_t cpuClock=region==50?3546895u:3579545u;
         const uint32_t ymClock=region==50?7600489u:7670454u;
@@ -66,18 +70,24 @@ struct Sonic3KStream::Impl {
     bool fadeCountObserved=false;
     bool fadeEnded=false;
     OriginalFadeClock fadeClock;
+    Sonic2FadeClock sonic2FadeClock;
+    bool sonic2=false;
     std::atomic<unsigned> requestedFadeFrames{0};
     explicit Impl(const std::vector<uint8_t>& rom, uint8_t id, int region)
       : cpu(bus),clock(region==50?3546895u:3579545u),
         ymClock(region==50?7600489u:7670454u),hz(region) {
         if(hz!=50 && hz!=60) throw std::invalid_argument("Bad region");
-        const auto image=(inspectRom(rom).family==SonicRomFamily::Sonic3 ? findSonic3StandaloneZ80Bootstrap(rom) : findSonic3KZ80Bootstrap(rom));
+        const auto family=inspectRom(rom).family;
+        sonic2=(family==SonicRomFamily::Sonic2);
+        const auto image=(sonic2 ? findSonic2Z80Bootstrap(rom) :
+                          family==SonicRomFamily::Sonic3 ? findSonic3StandaloneZ80Bootstrap(rom) : findSonic3KZ80Bootstrap(rom));
         if(!image.found) throw std::runtime_error(image.message);
         cpu.load(image.initialRam.data(),image.initialRam.size());
+        bus.emulateYmStatusReads(sonic2);
         bus.loadRom(rom.data(),rom.size());
         cpu.runCycles(500000);
-        bus.z80Write(0x1c0a,id);
-        bus.z80Write(0x1c02,hz==50?1:0);
+        bus.z80Write(sonic2?0x1b88:0x1c0a,id);
+        bus.z80Write(sonic2?0x1b97:0x1c02,hz==50?1:0);
     }
     uint64_t sampleAt(uint64_t cycles) const {
         return (cycles*44100ULL+clock/2)/clock;
@@ -101,41 +111,46 @@ struct Sonic3KStream::Impl {
             // Only the worker advancing this CPU ever touches bus RAM.
             const unsigned fadeRequest=requestedFadeFrames.exchange(0);
             if(fadeRequest){
-                fadeClock.begin(fadeRequest);
+                if(sonic2)sonic2FadeClock.begin(fadeRequest);
+                else fadeClock.begin(fadeRequest);
                 fadeStarted=true;fadeCountObserved=false;fadeEnded=false;
-                queuedCommand.store(0xE1);
+                queuedCommand.store(sonic2?0xF9:0xE1);
             }
             const uint8_t command=queuedCommand.exchange(0);
             if(command){
-                bus.z80Write(0x1c0a,command);
-                if(command==0xE1 || command==0xE5){
+                bus.z80Write(sonic2?0x1b88:0x1c0a,command);
+                if(command==(sonic2?0xF9:0xE1) || (!sonic2 && command==0xE5)){
                     fadeStarted=true;fadeCountObserved=false;fadeEnded=false;
-                    if(!fadeClock.active()) fadeClock.begin(unsigned(hz)*5);
-                } else if(command != 0xE2 && command != 0xE3) {
+                    if(sonic2){if(!sonic2FadeClock.active())sonic2FadeClock.begin(unsigned(hz)*5);}
+                    else if(!fadeClock.active()) fadeClock.begin(unsigned(hz)*5);
+                } else if(sonic2 || (command != 0xE2 && command != 0xE3)) {
                     // This command starts a new song in the SAME Z80 instance.
                     fadeStarted=false;fadeCountObserved=false;fadeEnded=false;
-                    fadeClock.cancel();
+                    fadeClock.cancel();sonic2FadeClock.cancel();
                     switchedOnThisFrame=true;
                 }
             }
             if(switchedOnThisFrame){result.songSwitched=true;result.switchedMusicId=command;}
-            fadeClock.prepare(bus);
+            if(sonic2)sonic2FadeClock.prepare(bus);
+            else fadeClock.prepare(bus);
             cpu.requestInterrupt();
             const uint64_t target=500000ull+(++completedFrames*uint64_t(clock))/unsigned(hz);
             if(cpu.cycles()<target)cpu.runCycles(target-cpu.cycles());
             if(fadeStarted){
-                fadeClock.observe(bus);
-                const uint8_t remaining=bus.z80RamRead(0x1c0d); // zFadeOutTimeout
+                if(sonic2)sonic2FadeClock.observe(bus);
+                else fadeClock.observe(bus);
+                const uint8_t remaining=bus.z80RamRead(sonic2?0x1b84:0x1c0d);
                 if(remaining)fadeCountObserved=true;
                 // Trigger the new music while the old song still has two fade
                 // steps left. The next frame executes the normal Sonic 3K
                 // music mailbox command; no audio device or FM/PSG reset.
                 if(shouldQueueNextSong(fadeStarted,fadeCountObserved,remaining,nextMusic.load())
-                   && fadeClock.elapsedFrames() + 3 >= fadeClock.totalFrames()) {
+                   && (sonic2 ? sonic2FadeClock.elapsedFrames()+3>=sonic2FadeClock.totalFrames() :
+                       fadeClock.elapsedFrames()+3>=fadeClock.totalFrames())) {
                     const uint8_t next=nextMusic.exchange(0);
                     if(next)queuedCommand.store(next);
                 }
-                if(fadeClock.finished() && queuedCommand.load()==0)fadeEnded=true;
+                if((sonic2?sonic2FadeClock.finished():fadeClock.finished()) && queuedCommand.load()==0)fadeEnded=true;
             }
         }
         result.fadeFinished=fadeEnded;
@@ -181,7 +196,7 @@ RomAudioChunk Sonic3KStream::advanceFrames(unsigned frames){return impl_->advanc
 void Sonic3KStream::sendCommand(uint8_t command){
     // An immediate song selection must also cancel an unconsumed fade
     // request, otherwise the worker could overwrite this music command with $E1.
-    if(command!=0xE1 && command!=0xE5 && command!=0xE2 && command!=0xE3)
+    if(command!=0xE1 && command!=0xE5 && command!=0xE2 && command!=0xE3 && command!=0xF9)
         impl_->requestedFadeFrames.store(0);
     impl_->queuedCommand.store(command);
 }

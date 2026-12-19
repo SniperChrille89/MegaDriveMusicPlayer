@@ -184,7 +184,7 @@ SonicDriverImage findSonic2Z80Bootstrap(const std::vector<uint8_t>& rom) {
  std::copy(decoded.begin(),decoded.end(),result.initialRam.begin());
  result.romOffset=uint32_t(start);result.dataRomOffset=uint32_t(pos);
  result.found=true;
- result.message="Sonic 2 Saxman Z80 driver extracted ("+std::to_string(decoded.size())+" bytes); song-bank playback not implemented";
+ result.message="Sonic 2 Saxman Z80 driver extracted ("+std::to_string(decoded.size())+" bytes); original Sonic 2 Z80 image recognized";
  return result;
 }
 }

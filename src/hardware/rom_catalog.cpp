@@ -170,12 +170,40 @@ RomCatalog inspectRom(const std::vector<uint8_t>& data){
         r.profile="Sonic 3 & Knuckles (verified catalog)";
     } else if(sonicTitle && (normal.find("SONIC2")!=std::string::npos || normal.find("SONICTHEHEDGEHOG2")!=std::string::npos)){
         r.family=SonicRomFamily::Sonic2;
-        r.profile="Sonic 2 (68000 driver; not implemented)";
+        r.profile="Sonic 2 (original Z80 driver, experimental playback)";
     } else if(sonicTitle && (normal.find("SONICTHEHEDGEHOG")!=std::string::npos || normal.find("SONIC1")!=std::string::npos)){
         r.family=SonicRomFamily::Sonic1;
         r.profile="Sonic 1 (68000 driver; not implemented)";
     } else {
         r.profile="Unknown sound driver (no song catalog)";
+    }
+    if(r.family==SonicRomFamily::Sonic2){
+        // Canonical sound command IDs from Sonic Retro s2disasm/s2.constants.asm.
+        // These are reference labels, not strings read from the user's ROM.
+        // Only enable this profile if the ROM's original Saxman bootstrap is
+        // recognized by the player. The game code itself is never distributed.
+        static const char* const names[] = {
+            "2 Player Results", "Emerald Hill Zone", "Mystic Cave Zone - 2P",
+            "Oil Ocean Zone", "Metropolis Zone", "Hill Top Zone",
+            "Aquatic Ruin Zone", "Casino Night Zone - 2P",
+            "Casino Night Zone", "Death Egg Zone", "Mystic Cave Zone",
+            "Emerald Hill Zone - 2P", "Sky Chase Zone", "Chemical Plant Zone",
+            "Wing Fortress Zone", "Hidden Palace Zone (unused)", "Options",
+            "Special Stage", "Boss", "Final Boss", "Ending",
+            "Super Sonic", "Invincibility", "Extra Life", "Title Screen",
+            "Act Clear", "Game Over", "Continue", "Chaos Emerald",
+            "Credits", "Drowning Countdown"
+        };
+        for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i){
+            const uint8_t id=uint8_t(0x81+i);
+            const char* digits="0123456789ABCDEF";
+            std::string label=names[i];
+            label+=" [$";label+=digits[id>>4];label+=digits[id&15];label+="]";
+            r.tracks.push_back({id,std::move(label)});
+        }
+        r.hasSoundTestProfile=true;
+        r.discoveryMessage="31 sound IDs mapped from Sonic 2 disassembly; playback unverified";
+        return r;
     }
     if(r.family==SonicRomFamily::Sonic3){
         // Dynamically read music commands from THIS ROM, not the S3K list.

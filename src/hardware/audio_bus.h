@@ -25,6 +25,7 @@ public:
     // Game cartridge data is read-only and supplied by the user; no ROM included.
     void loadRom(const uint8_t* source, size_t count);
     size_t romSize() const { return rom_.size(); }
+    void emulateYmStatusReads(bool enable) { ymStatusReads_=enable; }
     uint32_t z80BankBase() const { return uint32_t(bank_) << 15; }
     uint8_t romRead(uint32_t address) const;
     uint8_t z80RamRead(uint16_t addr) const { return ram_[addr & 0x1fff]; }
@@ -46,5 +47,6 @@ private:
     WriteSink sink_;
     uint64_t cycle_=0;
     uint16_t bank_=0;
+    bool ymStatusReads_=false;
 };
 }

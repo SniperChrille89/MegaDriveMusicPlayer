@@ -92,7 +92,10 @@ int main(int argc,char** argv){
  const std::string title2="SONIC THE HEDGEHOG 2";
  std::copy(title2.begin(),title2.end(),s2.begin()+0x150);
  auto second=mda::inspectRom(s2);
- assert(second.valid && second.family==mda::SonicRomFamily::Sonic2 && !second.hasSoundTestProfile);
+ assert(second.valid && second.family==mda::SonicRomFamily::Sonic2 && second.hasSoundTestProfile);
+ assert(second.tracks.size()==31);
+ assert(second.tracks[1].command==0x82 && second.tracks[1].label.find("Emerald Hill")!=std::string::npos);
+ assert(second.tracks[13].command==0x8e && second.tracks[13].label.find("Chemical Plant")!=std::string::npos);
  auto s1=rom;
  std::fill(s1.begin()+0x150,s1.begin()+0x150+48,0x20);
  const std::string title1="SONIC THE HEDGEHOG";
