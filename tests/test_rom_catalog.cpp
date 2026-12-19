@@ -29,6 +29,41 @@ int main(int argc,char** argv){
  assert(standalone.valid && standalone.family==mda::SonicRomFamily::Sonic3);
  assert(!standalone.hasSoundTestProfile);
  assert(!standalone.discoveredFromRom && standalone.tracks.empty());
+ // Real ROM title variants are not necessarily spaced the same way.
+ auto s3compact=rom;
+ std::fill(s3compact.begin()+0x150,s3compact.begin()+0x150+48,0x20);
+ const std::string compactTitle="SONIC3";
+ std::copy(compactTitle.begin(),compactTitle.end(),s3compact.begin()+0x150);
+ assert(mda::inspectRom(s3compact).family==mda::SonicRomFamily::Sonic3);
+ auto s3dash=rom;
+ std::fill(s3dash.begin()+0x150,s3dash.begin()+0x150+48,0x20);
+ const std::string dashedTitle="SONIC-3";
+ std::copy(dashedTitle.begin(),dashedTitle.end(),s3dash.begin()+0x150);
+ assert(mda::inspectRom(s3dash).family==mda::SonicRomFamily::Sonic3);
+
+ // Real Sega header layout: the words SONIC THE and HEDGEHOG 3 are
+ // separated by fixed-width blank fields. Preserve this detection.
+ auto s3realheader=rom;
+ std::fill(s3realheader.begin()+0x120,s3realheader.begin()+0x120+48,0x20);
+ std::fill(s3realheader.begin()+0x150,s3realheader.begin()+0x150+48,0x20);
+ const std::string spacedTitle="SONIC THE             HEDGEHOG 3";
+ std::copy(spacedTitle.begin(),spacedTitle.end(),s3realheader.begin()+0x120);
+ std::copy(spacedTitle.begin(),spacedTitle.end(),s3realheader.begin()+0x150);
+ s3realheader.resize(0x4700,0);
+ const uint8_t verifiedStageTable[48]={
+  0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,
+  0x09,0x0A,0x0B,0x0C,0x0D,0x0E,0x0F,0x10,
+  0x11,0x12,0x13,0x14,0x15,0x16,0x17,0x17,
+  0x1A,0x1A,0x1C,0x1C,0x20,0x20,0x21,0x21,
+  0x22,0x22,0x23,0x23,0x24,0x24,0x1E,0x1E,
+  0x1D,0x1D,0x1E,0x1E,0x1C,0x1C,0x1C,0x1C
+ };
+ std::copy(std::begin(verifiedStageTable),std::end(verifiedStageTable),s3realheader.begin()+0x4680);
+ auto realLayout=mda::inspectRom(s3realheader);
+ assert(realLayout.family==mda::SonicRomFamily::Sonic3);
+ assert(realLayout.discoveredFromRom && realLayout.tracks.size()==32);
+ assert(realLayout.tracks[0].command==0x01);
+ assert(realLayout.tracks.back().command==0x1D);
  // The scanner must use the bytes actually present in THIS ROM.
  s3.resize(0x6000,0);
  for(unsigned i=0;i<32;++i)s3[0x4680+i]=uint8_t(i%23+1);

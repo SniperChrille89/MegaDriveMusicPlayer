@@ -10,6 +10,11 @@ static std::string header(const std::vector<uint8_t>& d,size_t pos,size_t count)
     auto p=v.find_first_not_of(' ');if(p==std::string::npos)return {};
     return v.substr(p);
 }
+static std::string compactUpper(const std::string& value){
+    std::string result;
+    for(unsigned char c:value) if(std::isalnum(c)) result.push_back(char(std::toupper(c)));
+    return result;
+}
 static bool contains(std::string s,std::string sub){
     std::transform(s.begin(),s.end(),s.begin(),[](unsigned char c){return char(std::toupper(c));});
     return s.find(sub)!=std::string::npos;
@@ -19,7 +24,7 @@ static bool contains(std::string s,std::string sub){
 // it must be validated against each revision or modified cartridge.
 static bool discoverS3StageMusic(const std::vector<uint8_t>& data, RomCatalog& out){
     constexpr size_t offset=0x4680;
-    constexpr size_t entries=0x20; // stage/act slots only, NOT full music catalog
+    constexpr size_t entries=0x30; // 24 stage/act pairs in this verified original S3 ROM; NOT the complete soundtrack
     if(data.size()<offset+entries){
         out.discoveryMessage="ROM too small for Sonic 3 stage music table at $4680";
         return false;
@@ -68,7 +73,7 @@ static bool discoverS3StageMusic(const std::vector<uint8_t>& data, RomCatalog& o
         out.tracks.push_back({command,std::move(label)});
     }
     out.discoveredFromRom=!out.tracks.empty();
-    out.discoveryMessage="Read stage-to-music command IDs from ROM offset $4680 (32 slots). "
+    out.discoveryMessage="Read stage-to-music command IDs from ROM offset $4680 (48 slots). "
        "Title/bonus/boss music and other unmapped songs require separate analysis; "
        "slot names are provisional, and no Sound Test IDs were assumed.";
     return out.discoveredFromRom;
@@ -87,19 +92,24 @@ RomCatalog inspectRom(const std::vector<uint8_t>& data){
     // Distinguish the cartridges before installing any sound-test profile.
     // Sonic 3 standalone uses the Z80 family, but its driver/program and
     // exact song mapping require verification with that cartridge.
-    const bool sonicTitle=contains(combined,"SONIC");
-    const bool sonic3=sonicTitle && (contains(combined,"SONIC 3") || contains(combined,"SONIC THE HEDGEHOG 3"));
-    const bool knuckles=sonicTitle && contains(combined,"KNUCKLES");
+    // Normalise separator differences: SONIC3, SONIC-3, SONIC 3, etc.
+    // Do not infer identity solely from a filename or ROM size.
+    const std::string normal=compactUpper(combined);
+    const bool sonicTitle=normal.find("SONIC")!=std::string::npos;
+    const bool sonic3=sonicTitle && (normal.find("SONIC3")!=std::string::npos ||
+                                    normal.find("SONICTHEHEDGEHOG3")!=std::string::npos ||
+                                    normal.find("SONICIII")!=std::string::npos);
+    const bool knuckles=sonicTitle && normal.find("KNUCKLES")!=std::string::npos;
     if(sonic3 && !knuckles){
         r.family=SonicRomFamily::Sonic3;
         r.profile="Sonic 3 standalone (experimental Z80 adapter)";
     } else if(sonicTitle && knuckles){
         r.family=SonicRomFamily::Sonic3AndKnuckles;
         r.profile="Sonic 3 & Knuckles (verified catalog)";
-    } else if(sonicTitle && (contains(combined,"SONIC 2") || contains(combined,"SONIC THE HEDGEHOG 2"))){
+    } else if(sonicTitle && (normal.find("SONIC2")!=std::string::npos || normal.find("SONICTHEHEDGEHOG2")!=std::string::npos)){
         r.family=SonicRomFamily::Sonic2;
         r.profile="Sonic 2 (68000 driver; not implemented)";
-    } else if(sonicTitle && (contains(combined,"SONIC THE HEDGEHOG") || contains(combined,"SONIC 1"))){
+    } else if(sonicTitle && (normal.find("SONICTHEHEDGEHOG")!=std::string::npos || normal.find("SONIC1")!=std::string::npos)){
         r.family=SonicRomFamily::Sonic1;
         r.profile="Sonic 1 (68000 driver; not implemented)";
     } else {

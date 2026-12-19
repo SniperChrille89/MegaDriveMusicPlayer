@@ -343,6 +343,7 @@ static void openRom(){
              inspected.family==mda::SonicRomFamily::Unknown){
         scanOnly=true;
         scanReason=L"This ROM's original sound driver is not implemented yet.";
+        scanReason+=L"\nDetected profile: "+widenAscii(inspected.profile);
     }
     if(scanOnly && inspected.tracks.empty()){
         // A recognized ROM should still be importable even when its song
@@ -378,7 +379,14 @@ static void openRom(){
         MessageBoxW(windowHandle,
                     (L"ROM opened successfully for analysis.\n\n"+scanReason+
                      L"\n\nDiscovered music IDs: "+std::to_wstring(romTracks.size())+
-                     L"\nThese are not guaranteed playable tracks.").c_str(),
+                     L"\nThese are not guaranteed playable tracks."+
+                     L"\n\nROM HEADER (diagnostics):"+
+                     L"\nDomestic title: "+widenAscii(openedCatalog.domesticTitle)+
+                     L"\nOverseas title: "+widenAscii(openedCatalog.overseasTitle)+
+                     L"\nProduct code: "+widenAscii(openedCatalog.productCode)+
+                     L"\nRegion: "+widenAscii(openedCatalog.region)+
+                     L"\nProfile: "+widenAscii(openedCatalog.profile)+
+                     L"\nScanner: "+widenAscii(openedCatalog.discoveryMessage)).c_str(),
                     L"ROM scan-only mode",MB_OK|MB_ICONINFORMATION);
         return;
     }
