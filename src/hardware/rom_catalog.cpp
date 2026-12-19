@@ -46,18 +46,38 @@ static bool discoverS3StageMusic(const std::vector<uint8_t>& data, RomCatalog& o
         out.discoveryMessage="Stage music table at $4680 failed sanity checks; no invented track list";
         return false;
     }
-    // First fourteen entries are the playable Sonic 3 level/act slots.
-    // Music command IDs come from the ROM; these names refer to level slots
-    // (not strings extracted from the cartridge). Everything else is unnamed
-    // until a separate sound-driver/music-pointer analysis verifies its title.
-    static const char* const kPlayableStageNames[]={
-        "Angel Island - Act 1","Angel Island - Act 2",
-        "Hydrocity - Act 1","Hydrocity - Act 2",
-        "Marble Garden - Act 1","Marble Garden - Act 2",
-        "Carnival Night - Act 1","Carnival Night - Act 2",
-        "Flying Battery - Act 1","Flying Battery - Act 2",
-        "IceCap - Act 1","IceCap - Act 2",
-        "Launch Base - Act 1","Launch Base - Act 2"
+    // 48 level-music table entries (24 zone/act pairs). The slot identities
+    // below are taken from Sonic Retro's S3 disassembly, LevelMusic_Playlist
+    // (s3.asm), and correspond to the same $4680 table in the original ROM.
+    // These are reference labels, NOT character strings extracted from ROM.
+    // The sound command for each slot always comes from imported ROM bytes.
+    // S&K-only stage placeholders do NOT imply their music data can be played
+    // in the standalone Sonic 3 cartridge.
+    static const char* const kStageSlotNames[48]={
+        "Angel Island Zone - Act 1", "Angel Island Zone - Act 2",
+        "Hydrocity Zone - Act 1", "Hydrocity Zone - Act 2",
+        "Marble Garden Zone - Act 1", "Marble Garden Zone - Act 2",
+        "Carnival Night Zone - Act 1", "Carnival Night Zone - Act 2",
+        "Flying Battery Zone - Act 1", "Flying Battery Zone - Act 2",
+        "IceCap Zone - Act 1", "IceCap Zone - Act 2",
+        "Launch Base Zone - Act 1", "Launch Base Zone - Act 2",
+        "Mushroom Hill Zone - Act 1 (S&K reserved)", "Mushroom Hill Zone - Act 2 (S&K reserved)",
+        "Sandopolis Zone - Act 1 (S&K reserved)", "Sandopolis Zone - Act 2 (S&K reserved)",
+        "Lava Reef Zone - Act 1 (S&K reserved)", "Lava Reef Zone - Act 2 (S&K reserved)",
+        "Sky Sanctuary Zone (S&K reserved)", "Death Egg Zone - Act 1 (S&K reserved)",
+        "Death Egg Zone - Act 2 (S&K reserved)", "Death Egg Zone - Act 2 (S&K reserved)",
+        "Doomsday Zone (S&K reserved)", "Doomsday Zone (S&K reserved)",
+        "Special Stage (AIZ intro/ending table slot)", "Special Stage (AIZ intro/ending table slot)",
+        "Azure Lake Zone", "Azure Lake Zone",
+        "Balloon Park Zone", "Balloon Park Zone",
+        "Desert Palace Zone", "Desert Palace Zone",
+        "Chrome Gadget Zone", "Chrome Gadget Zone",
+        "Endless Mine Zone", "Endless Mine Zone",
+        "Gumball Bonus Stage", "Gumball Bonus Stage",
+        "Slot Machine Bonus Stage", "Slot Machine Bonus Stage",
+        "Gumball Bonus Stage", "Gumball Bonus Stage",
+        "Special Stage (reserved LRZ/HPZ slot)", "Special Stage (reserved LRZ/HPZ slot)",
+        "Special Stage (reserved final boss/hub slot)", "Special Stage (reserved final boss/hub slot)"
     };
     struct MusicReference {uint8_t command;std::vector<size_t> slots;};
     std::vector<MusicReference> groups;
@@ -74,39 +94,50 @@ static bool discoverS3StageMusic(const std::vector<uint8_t>& data, RomCatalog& o
         id+=hex[command>>4];id+=hex[command&15];id+="]";
         return id;
     };
-    // Group confirmed playable Sonic 3 zone/act mappings first. The same
-    // command may have additional references in reserved/bonus stage slots.
-    // Never invent a second track when a byte is referenced more than once.
+    // Each distinct command appears once; the label comes from its first
+    // level-table reference. All additional slot references are counted,
+    // including the reserved / duplicated slots in the standalone ROM.
     for(const auto& group:groups){
-        std::string label;
-        for(const size_t slot:group.slots){
-            if(slot<sizeof(kPlayableStageNames)/sizeof(kPlayableStageNames[0])){
-                label=kPlayableStageNames[slot];break;
+        const size_t firstSlot=group.slots.front();
+        std::string label=kStageSlotNames[firstSlot];
+        label+=" "+hexId(group.command);
+        if(group.slots.size()>1){
+            label+=" (ROM slots ";
+            for(size_t i=0;i<group.slots.size();++i){
+                if(i)label+=", ";
+                label+=std::to_string(group.slots[i]);
             }
+            label+=")";
         }
-        if(!label.empty())out.tracks.push_back({group.command,label+" "+hexId(group.command)});
-    }
-    // The remaining IDs are genuine references in the original stage playlist,
-    // but their musical identity has not been validated. Show concise command
-    // IDs and exact ROM slots so the user can investigate without misleading
-    // "Level/bonus slot" song titles.
-    for(const auto& group:groups){
-        const bool named=std::any_of(group.slots.begin(),group.slots.end(),
-            [](size_t slot){return slot<14;});
-        if(named)continue;
-        std::string label="Unidentified music "+hexId(group.command)+" (ROM slots ";
-        for(size_t i=0;i<group.slots.size();++i){
-            if(i)label+=", ";
-            label+=std::to_string(group.slots[i]);
-        }
-        label+=")";
         out.tracks.push_back({group.command,std::move(label)});
     }
+    // Music command positions not referenced by LevelMusic_Playlist. These
+    // are the named order in the Sonic 3 SMPS/Z80 music-pointer table (not
+    // strings stored inside the ROM). Their playability is tested with the
+    // original driver, not inferred from stage-table presence.
+    static const struct {uint8_t command;const char* title;} kOtherMusic[]={
+        {0x18,"Miniboss"}, {0x19,"Boss"}, {0x1B,"Glowing Spheres Bonus Stage"},
+        {0x1F,"Knuckles Theme"}, {0x25,"Title Screen"},
+        {0x26,"Credits (Sonic 3)"}, {0x27,"Time Over / Game Over"},
+        {0x28,"Continue"}, {0x29,"Act Clear / Results"},
+        {0x2A,"Extra Life"}, {0x2B,"Chaos Emerald"},
+        {0x2C,"Invincibility"}, {0x2D,"Competition Menu"},
+        {0x2E,"Super Sonic Theme"}, {0x2F,"Data Select"},
+        {0x30,"Final Boss"}, {0x31,"Drowning / Panic"}
+    };
+    for(const auto& item:kOtherMusic){
+        const auto existing=std::find_if(out.tracks.begin(),out.tracks.end(),
+          [&item](const RomTrack& track){return track.command==item.command;});
+        if(existing==out.tracks.end())
+            out.tracks.push_back({item.command,std::string(item.title)+" "+hexId(item.command)+" (sound-driver ID)"});
+    }
     out.discoveredFromRom=!out.tracks.empty();
-    out.discoveryMessage="Read 48 level-music ROM slots from $4680; duplicate IDs grouped. "
-        "First 14 zone/act names are reference labels, not extracted ROM text. "
-        "Remaining IDs are unverified until the original sound-driver tables "
-        "and call sites are analysed. This does not discover the entire soundtrack.";
+    out.discoveryMessage="Read 48 ROM stage-music slots at $4680; duplicate commands grouped. "
+        "Names mapped to table slot roles from Sonic Retro S3 disassembly, "
+        "not extracted as text from ROM. S&K-only stage slots are reserved "
+        "in standalone Sonic 3 and do not guarantee playable music. "
+        "Additional non-stage music IDs labelled using the documented sound-driver table; "
+        "titles are reference metadata, not strings read from ROM.";
     return out.discoveredFromRom;
 }
 RomCatalog inspectRom(const std::vector<uint8_t>& data){

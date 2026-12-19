@@ -18,4 +18,5 @@ struct SonicDriverImage {
  std::string message;
 };
 SonicDriverImage findSonic3KZ80Bootstrap(const std::vector<uint8_t>& rom);
+SonicDriverImage findSonic3StandaloneZ80Bootstrap(const std::vector<uint8_t>& rom);
 }

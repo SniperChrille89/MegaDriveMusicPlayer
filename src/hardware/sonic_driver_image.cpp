@@ -95,3 +95,35 @@ SonicDriverImage findSonic3KZ80Bootstrap(const std::vector<uint8_t>& rom) {
  return out;
 }
 }
+
+// Sonic 3 standalone (original cartridge): M68K sound initialization at $1574
+// copies $1BFE bytes directly from ROM to Z80 RAM $0000, then copies 16
+// variables from $15D2 into Z80 $1C00. Unlike S3K there is NO Kosinski
+// compression or separate secondary-data block at $1300.
+namespace mda {
+SonicDriverImage findSonic3StandaloneZ80Bootstrap(const std::vector<uint8_t>& rom) {
+ SonicDriverImage out;
+ uint32_t program=0,defaults=0;
+ if(!findCopy(rom,0x0000,program) || !findCopy(rom,0x1C00,defaults)) {
+   out.message="Sonic 3 standalone sound initialization pointers not found";return out;
+ }
+ constexpr size_t copyBytes=0x1BFE;
+ if(program+copyBytes>rom.size() || defaults+16>rom.size()){
+   out.message="Truncated Sonic 3 driver or variable initialization";return out;
+ }
+ // This is a conservative structural check, not a game identity check.
+ if(rom[program]!=0xF3 || rom[program+1]!=0xF3 || rom[program+2]!=0xED || rom[program+3]!=0x56 || rom[program+4]!=0xC3){
+   out.message="Sonic 3 Z80 reset header not recognized";return out;
+ }
+ const unsigned entry=unsigned(rom[program+5])|(unsigned(rom[program+6])<<8);
+ if(entry+3>copyBytes || rom[program+entry]!=0x31 || rom[program+entry+1]!=0x00 || rom[program+entry+2]!=0x20){
+   out.message="Sonic 3 Z80 entry point check failed";return out;
+ }
+ out.initialRam.assign(8192,0);
+ std::copy(rom.begin()+program,rom.begin()+program+copyBytes,out.initialRam.begin());
+ std::copy(rom.begin()+defaults,rom.begin()+defaults+16,out.initialRam.begin()+0x1C00);
+ out.found=true;out.romOffset=program;out.dataRomOffset=defaults;
+ out.message="Original Sonic 3 uncompressed Z80 image and 16 default variables loaded";
+ return out;
+}
+}

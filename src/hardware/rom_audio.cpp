@@ -1,5 +1,6 @@
 #include "rom_audio.h"
 #include "sonic_driver_image.h"
+#include "rom_catalog.h"
 #include "fade_transition.h"
 #include "original_fade_clock.h"
 #include <atomic>
@@ -15,7 +16,7 @@ RomAudioResult renderSonic3KRom(const std::vector<uint8_t>& rom, uint8_t musicId
     if (rom.empty() || seconds==0 || seconds>300 || (region!=50 && region!=60)) {
         result.error="Invalid ROM, duration, or region"; return result;
     }
-    auto image=findSonic3KZ80Bootstrap(rom);
+    auto image=(inspectRom(rom).family==SonicRomFamily::Sonic3 ? findSonic3StandaloneZ80Bootstrap(rom) : findSonic3KZ80Bootstrap(rom));
     if(!image.found) {result.error="No supported Sonic 3K sound driver found: "+image.message;return result;}
     try {
         SoundBus bus;
@@ -70,7 +71,7 @@ struct Sonic3KStream::Impl {
       : cpu(bus),clock(region==50?3546895u:3579545u),
         ymClock(region==50?7600489u:7670454u),hz(region) {
         if(hz!=50 && hz!=60) throw std::invalid_argument("Bad region");
-        const auto image=findSonic3KZ80Bootstrap(rom);
+        const auto image=(inspectRom(rom).family==SonicRomFamily::Sonic3 ? findSonic3StandaloneZ80Bootstrap(rom) : findSonic3KZ80Bootstrap(rom));
         if(!image.found) throw std::runtime_error(image.message);
         cpu.load(image.initialRam.data(),image.initialRam.size());
         bus.loadRom(rom.data(),rom.size());

@@ -28,8 +28,8 @@
 #endif
 #include "engine.h"
 #include "hardware/rom_catalog.h"
-#include "hardware/stereo_mono.h"
 #include "hardware/sonic_driver_image.h"
+#include "hardware/stereo_mono.h"
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "comctl32.lib")
@@ -327,19 +327,25 @@ static void openRom(){
         std::wstring err=L"ROM could not be recognized: "+widenAscii(inspected.error);
         MessageBoxW(windowHandle,err.c_str(),L"Invalid ROM",MB_OK|MB_ICONWARNING);return;
     }
-    // Sonic 3 standalone uses a different original sound-driver bootstrap.
-    // Never call the Sonic 3K playback engine for it. We may still import it
-    // in scan-only mode and show the commands that could be identified.
+    // Sonic 3 standalone has a different, uncompressed Z80 bootstrap. The
+    // driver image is verified before offering live playback. Unknown
+    // revisions remain available in read-only scan mode.
     bool scanOnly=false;
     std::wstring scanReason;
     if(inspected.family==mda::SonicRomFamily::Sonic3){
-        scanOnly=true;
-        scanReason=L"Sonic 3 standalone Z80 playback is not implemented yet.";
+        const auto image=mda::findSonic3StandaloneZ80Bootstrap(bytes);
+        if(!image.found){
+            scanOnly=true;
+            scanReason=L"Sonic 3 Z80 bootstrap unsupported: "+widenAscii(image.message);
+        }
         if(!inspected.discoveredFromRom){
+            scanOnly=true;
             scanReason+=L"\nStage music table not verified: "+widenAscii(inspected.discoveryMessage);
         }
-        // Do NOT attempt S3K bootstrap: even a plausible S3K image is not
-        // evidence that Sonic 3's music commands are compatible.
+#ifndef MDA_ROM_AUDIO_ENABLED
+        scanOnly=true;
+        scanReason+=L"\nROM audio backend disabled in this build.";
+#endif
     }else if(inspected.family==mda::SonicRomFamily::Sonic1 ||
              inspected.family==mda::SonicRomFamily::Sonic2 ||
              inspected.family==mda::SonicRomFamily::Unknown){
