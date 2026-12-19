@@ -63,7 +63,11 @@ int main(int argc,char** argv){
  assert(realLayout.family==mda::SonicRomFamily::Sonic3);
  assert(realLayout.discoveredFromRom && realLayout.tracks.size()==32);
  assert(realLayout.tracks[0].command==0x01);
+ assert(realLayout.tracks[0].label.find("Angel Island")!=std::string::npos);
+ assert(realLayout.tracks[13].label.find("Launch Base")!=std::string::npos);
+ assert(realLayout.tracks[14].label.find("Unidentified music")!=std::string::npos);
  assert(realLayout.tracks.back().command==0x1D);
+ assert(realLayout.tracks.back().label.find("40, 41")!=std::string::npos);
  // The scanner must use the bytes actually present in THIS ROM.
  s3.resize(0x6000,0);
  for(unsigned i=0;i<32;++i)s3[0x4680+i]=uint8_t(i%23+1);

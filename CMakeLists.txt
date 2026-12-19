@@ -46,6 +46,9 @@ if(BUILD_TESTING)
     add_executable(mda_test_rom_catalog tests/test_rom_catalog.cpp)
     target_link_libraries(mda_test_rom_catalog PRIVATE mda_rom_catalog)
     add_test(NAME rom_catalog COMMAND mda_test_rom_catalog)
+    add_executable(mda_test_stereo_mono tests/test_stereo_mono.cpp)
+    target_include_directories(mda_test_stereo_mono PRIVATE src)
+    add_test(NAME stereo_mono COMMAND mda_test_stereo_mono)
 endif()
 
 # Read ROM-derived track commands independently of the Windows audio GUI.

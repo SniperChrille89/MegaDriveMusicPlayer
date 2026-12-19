@@ -28,6 +28,7 @@
 #endif
 #include "engine.h"
 #include "hardware/rom_catalog.h"
+#include "hardware/stereo_mono.h"
 #include "hardware/sonic_driver_image.h"
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "comdlg32.lib")
@@ -52,6 +53,7 @@ static std::atomic<bool> running{true}, pauseRequested{false}, pauseState{false}
 static std::atomic<bool> nextRequested{false}, prevRequested{false}, stopRequested{false};
 static std::atomic<bool> romFadeUiActive{false}; // Expose pending native fade to Play button
 static std::atomic<bool> combinedYamaha{false}, analogLowpass{false};
+static std::atomic<bool> monoPlayback{false}; // false = original stereo; true = L+R/2 in both outputs
 static std::atomic<int> analogStrength{45};
 static HWND lowpassSlider{}, lowpassLabel{};
 static std::atomic<int> selectedRegion{60}; // 60Hz default preserves earlier playback for NTSC rips
@@ -59,7 +61,7 @@ static std::atomic<int> selectedTimingProfile{0}; // preserve VGM timestamps by 
 static std::atomic<int> currentFileRate{60};
 static std::atomic<bool> currentFileRateDeclared{false};
 static std::thread audioThread;
-static const int CTRL_OPEN=101,CTRL_PLAY=102,CTRL_PREV=103,CTRL_NEXT=104,CTRL_STOP=106,CTRL_LIST=105,CTRL_PSG=201,CTRL_FM=202,CTRL_DAC=203,CTRL_MASTER=204,CTRL_PAL=301,CTRL_NTSC=302,CTRL_PROFILE=303,CTRL_COMBINED=304,CTRL_LOWPASS=305,CTRL_FILTER_STRENGTH=306,CTRL_OPEN_ROM=307,CTRL_ROM_LIST=308,CTRL_EXPORT_STEMS=309;
+static const int CTRL_OPEN=101,CTRL_PLAY=102,CTRL_PREV=103,CTRL_NEXT=104,CTRL_STOP=106,CTRL_LIST=105,CTRL_PSG=201,CTRL_FM=202,CTRL_DAC=203,CTRL_MASTER=204,CTRL_PAL=301,CTRL_NTSC=302,CTRL_PROFILE=303,CTRL_COMBINED=304,CTRL_LOWPASS=305,CTRL_FILTER_STRENGTH=306,CTRL_OPEN_ROM=307,CTRL_ROM_LIST=308,CTRL_EXPORT_STEMS=309,CTRL_MONO=310;
 static const UINT WM_STATUS=WM_APP+10;
 static const UINT WM_EXPORT_DONE=WM_APP+45;
 static const UINT WM_EXPORT_PROGRESS=WM_APP+46;
@@ -689,6 +691,9 @@ static void audioWorker(){
         }
       }
       else memset(b.data,0,sizeof b.data);
+      // Pure playback-mode choice; no modifications to rendered chip state.
+      // A toggle takes effect at the next queued buffer (~12 ms per buffer).
+      if(monoPlayback.load())mda::stereoToDualMono(b.data,kFrames);
       b.header.dwBufferLength=sizeof b.data;
       b.header.dwFlags&=~WHDR_DONE;
       if(waveOutWrite(wo,&b.header,sizeof(WAVEHDR))==MMSYSERR_NOERROR){didWork=true;++outputCount;}
@@ -727,6 +732,8 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
       CreateWindowW(L"BUTTON",L">>",WS_CHILD|WS_VISIBLE,413,331,90,36,hwnd,(HMENU)CTRL_NEXT,nullptr,nullptr);
       CreateWindowW(L"BUTTON",L"Export 7 Channel WAVs...",WS_CHILD|WS_VISIBLE,
         314,625,252,29,hwnd,(HMENU)(INT_PTR)CTRL_EXPORT_STEMS,nullptr,nullptr);
+      CreateWindowW(L"BUTTON",L"Mono playback (L + R mix)",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,
+        14,663,290,27,hwnd,(HMENU)(INT_PTR)CTRL_MONO,nullptr,nullptr);
       statusHandle=CreateWindowW(L"STATIC",L"Select PAL or NTSC, then open a VGM/VGZ",WS_CHILD|WS_VISIBLE,
         12,83,555,20,hwnd,nullptr,nullptr,nullptr);
       // Four independent mix buses; 100% is the original v0.4 mix level.
@@ -785,6 +792,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     }
     case WM_COMMAND:{
       int id=LOWORD(w);
+      if(id==CTRL_MONO)monoPlayback=(SendMessageW(GetDlgItem(hwnd,CTRL_MONO),BM_GETCHECK,0,0)==BST_CHECKED);
       if(id==CTRL_COMBINED)combinedYamaha=(SendMessageW(GetDlgItem(hwnd,CTRL_COMBINED),BM_GETCHECK,0,0)==BST_CHECKED);
       if(id==CTRL_LOWPASS)analogLowpass=(SendMessageW(GetDlgItem(hwnd,CTRL_LOWPASS),BM_GETCHECK,0,0)==BST_CHECKED);
       if(id==CTRL_OPEN)openSong();
@@ -883,7 +891,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR,int show){
   wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);
   if(!RegisterClassW(&wc))return 1;
   windowHandle=CreateWindowExW(0,wc.lpszClassName,L"Mega Drive Audio — Desktop Test",WS_OVERLAPPEDWINDOW,
-    CW_USEDEFAULT,CW_USEDEFAULT,595,720,nullptr,nullptr,inst,nullptr);
+    CW_USEDEFAULT,CW_USEDEFAULT,595,770,nullptr,nullptr,inst,nullptr);
   if(!windowHandle)return 2;
   ShowWindow(windowHandle,show);UpdateWindow(windowHandle);
   audioThread=std::thread(audioWorker);

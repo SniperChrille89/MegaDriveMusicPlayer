@@ -46,9 +46,11 @@ static bool discoverS3StageMusic(const std::vector<uint8_t>& data, RomCatalog& o
         out.discoveryMessage="Stage music table at $4680 failed sanity checks; no invented track list";
         return false;
     }
-    // These are zone/act SLOT labels, not titles read from text graphics.
-    // A ROM hack may alter their meaning. The IDs are always taken from ROM.
-    static const char* const kSlotNames[]={
+    // First fourteen entries are the playable Sonic 3 level/act slots.
+    // Music command IDs come from the ROM; these names refer to level slots
+    // (not strings extracted from the cartridge). Everything else is unnamed
+    // until a separate sound-driver/music-pointer analysis verifies its title.
+    static const char* const kPlayableStageNames[]={
         "Angel Island - Act 1","Angel Island - Act 2",
         "Hydrocity - Act 1","Hydrocity - Act 2",
         "Marble Garden - Act 1","Marble Garden - Act 2",
@@ -57,25 +59,54 @@ static bool discoverS3StageMusic(const std::vector<uint8_t>& data, RomCatalog& o
         "IceCap - Act 1","IceCap - Act 2",
         "Launch Base - Act 1","Launch Base - Act 2"
     };
-    const char* hex="0123456789ABCDEF";
-    bool added[256]{};
+    struct MusicReference {uint8_t command;std::vector<size_t> slots;};
+    std::vector<MusicReference> groups;
     for(size_t i=0;i<entries;++i){
         const uint8_t command=bytes[i];
-        if(command==0 || command>0x70 || added[command])continue;
-        added[command]=true;
+        if(command==0 || command>0x70)continue;
+        auto existing=std::find_if(groups.begin(),groups.end(),[command](const MusicReference& r){return r.command==command;});
+        if(existing==groups.end())groups.push_back({command,{i}});
+        else existing->slots.push_back(i);
+    }
+    const char* hex="0123456789ABCDEF";
+    auto hexId=[hex](uint8_t command){
+        std::string id="[$";
+        id+=hex[command>>4];id+=hex[command&15];id+="]";
+        return id;
+    };
+    // Group confirmed playable Sonic 3 zone/act mappings first. The same
+    // command may have additional references in reserved/bonus stage slots.
+    // Never invent a second track when a byte is referenced more than once.
+    for(const auto& group:groups){
         std::string label;
-        if(i<sizeof(kSlotNames)/sizeof(kSlotNames[0]))label=kSlotNames[i];
-        else label="Level/bonus slot "+std::to_string(i)+" (unverified)";
-        label+=" [$";
-        label+=hex[command>>4];
-        label+=hex[command&15];
-        label+="]";
-        out.tracks.push_back({command,std::move(label)});
+        for(const size_t slot:group.slots){
+            if(slot<sizeof(kPlayableStageNames)/sizeof(kPlayableStageNames[0])){
+                label=kPlayableStageNames[slot];break;
+            }
+        }
+        if(!label.empty())out.tracks.push_back({group.command,label+" "+hexId(group.command)});
+    }
+    // The remaining IDs are genuine references in the original stage playlist,
+    // but their musical identity has not been validated. Show concise command
+    // IDs and exact ROM slots so the user can investigate without misleading
+    // "Level/bonus slot" song titles.
+    for(const auto& group:groups){
+        const bool named=std::any_of(group.slots.begin(),group.slots.end(),
+            [](size_t slot){return slot<14;});
+        if(named)continue;
+        std::string label="Unidentified music "+hexId(group.command)+" (ROM slots ";
+        for(size_t i=0;i<group.slots.size();++i){
+            if(i)label+=", ";
+            label+=std::to_string(group.slots[i]);
+        }
+        label+=")";
+        out.tracks.push_back({group.command,std::move(label)});
     }
     out.discoveredFromRom=!out.tracks.empty();
-    out.discoveryMessage="Read stage-to-music command IDs from ROM offset $4680 (48 slots). "
-       "Title/bonus/boss music and other unmapped songs require separate analysis; "
-       "slot names are provisional, and no Sound Test IDs were assumed.";
+    out.discoveryMessage="Read 48 level-music ROM slots from $4680; duplicate IDs grouped. "
+        "First 14 zone/act names are reference labels, not extracted ROM text. "
+        "Remaining IDs are unverified until the original sound-driver tables "
+        "and call sites are analysed. This does not discover the entire soundtrack.";
     return out.discoveredFromRom;
 }
 RomCatalog inspectRom(const std::vector<uint8_t>& data){
