@@ -127,3 +127,64 @@ SonicDriverImage findSonic3StandaloneZ80Bootstrap(const std::vector<uint8_t>& ro
  return out;
 }
 }
+
+
+// Sonic 2 (1992) loads its original Z80 program with a 68000-side
+// Saxman variant. Do NOT pass this through the S3K Kosinski decoder.
+// This extracts only the driver. Playback requires Sonic 2's distinct
+// mailbox ($1B88), sound banks and per-song Saxman decoding.
+namespace mda {
+SonicDriverImage findSonic2Z80Bootstrap(const std::vector<uint8_t>& rom) {
+ SonicDriverImage result;
+ if(rom.size()<0x200){result.message="Truncated ROM";return result;}
+ // LEA Snd_Driver(pc),A6; MOVE.W #compressed_bytes,D7; MOVEQ #0,D6
+ // Use the actual 68000 relative displacement instead of assuming $EC0E8.
+ size_t pos=0, start=0, length=0;
+ for(size_t p=0; p+10<rom.size(); p+=2){
+  if(rom[p]!=0x4D || rom[p+1]!=0xFA || rom[p+4]!=0x3E || rom[p+5]!=0x3C ||
+     rom[p+8]!=0x7C || rom[p+9]!=0x00)continue;
+  const int16_t disp=int16_t((unsigned(rom[p+2])<<8)|rom[p+3]);
+  const int64_t candidate=int64_t(p)+2+disp;
+  const unsigned candidateLength=(unsigned(rom[p+6])<<8)|rom[p+7];
+  if(candidate<0 || candidateLength<32 || candidateLength>8192 ||
+     uint64_t(candidate)+candidateLength>rom.size())continue;
+  pos=p;start=size_t(candidate);length=candidateLength;break;
+ }
+ if(!length){result.message="Sonic 2 Saxman sound-init pointers not found";return result;}
+ std::vector<uint8_t> decoded;
+ decoded.reserve(8192);
+ size_t at=start; uint8_t flags=0;unsigned bits=0;
+ try {
+  while(at<start+length){
+   if(!bits){flags=rom[at++];bits=8;}
+   const bool literal=(flags&1)!=0;flags>>=1;--bits;
+   if(literal){
+     if(at>=start+length)break;
+     if(decoded.size()>=8192)throw std::runtime_error("Decoded program exceeds Z80 RAM");
+     decoded.push_back(rom[at++]);
+   }else{
+     if(at+2>start+length)break;
+     const unsigned lo=rom[at++], hi=rom[at++];
+     const unsigned count=(hi&0xf)+3;
+     if(decoded.size()+count>8192)throw std::runtime_error("Decoded program exceeds Z80 RAM");
+     const unsigned offset=(((hi&0xf0)<<4)|lo)+0x12;
+     int64_t source=int64_t((decoded.size()&~size_t(0xfff))|(offset&0xfff));
+     if(source>int64_t(decoded.size()))source-=0x1000;
+     for(unsigned i=0;i<count;++i,++source){
+       if(source>=int64_t(decoded.size()))throw std::runtime_error("Invalid Saxman backreference");
+       decoded.push_back(source<0?0:decoded[size_t(source)]);
+     }
+   }
+  }
+ }catch(const std::exception& e){result.message=e.what();return result;}
+ if(decoded.size()<64 || decoded[0]!=0xF3 || decoded[1]!=0x31){
+   result.message="Decompressed data is not a recognized Sonic 2 Z80 program";return result;
+ }
+ result.initialRam.assign(8192,0);
+ std::copy(decoded.begin(),decoded.end(),result.initialRam.begin());
+ result.romOffset=uint32_t(start);result.dataRomOffset=uint32_t(pos);
+ result.found=true;
+ result.message="Sonic 2 Saxman Z80 driver extracted ("+std::to_string(decoded.size())+" bytes); song-bank playback not implemented";
+ return result;
+}
+}
