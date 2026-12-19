@@ -38,6 +38,7 @@ static HWND windowHandle{}, listHandle{}, statusHandle{}, profileHandle{};
 static mda::RomCatalog openedCatalog;
 static std::vector<mda::RomTrack> romTracks;
 static bool romListMode=false;
+static bool romScanOnly=false; // ROM catalog is available, but this sound driver cannot run yet
 static std::atomic<bool> romModeActive{false};
 static std::shared_ptr<const std::vector<uint8_t>> openedRom;
 static std::mutex romMutex;
@@ -88,6 +89,11 @@ static int exportDialogTrack=-1;
 static void openStemExportDialog(){
     if(!romListMode){
         MessageBoxW(windowHandle,L"Open a Sonic 3K ROM first.",L"Export channel WAVs",MB_OK|MB_ICONINFORMATION);
+        return;
+    }
+    if(romScanOnly){
+        MessageBoxW(windowHandle,L"This ROM is loaded for analysis only. Its original Z80 sound driver is not supported yet; WAV export is unavailable.",
+                    L"ROM scan-only mode",MB_OK|MB_ICONINFORMATION);
         return;
     }
     if(exportBusy.load()){
@@ -279,7 +285,7 @@ static bool readFile(const std::wstring& filename,std::vector<uint8_t>& bytes){
   if(!tmp.empty())DeleteFileW(tmp.c_str());return !bytes.empty();
 }
 static void showStatus(const std::wstring& str){SetWindowTextW(statusHandle,str.c_str());}
-static void requestSong(int i){ if(i>=0){requested=i;pauseRequested=false;PostMessageW(windowHandle,WM_STATUS,0,0);} }
+static void requestSong(int i){ if(i>=0 && !(romListMode && romScanOnly)){requested=i;pauseRequested=false;PostMessageW(windowHandle,WM_STATUS,0,0);} }
 static void openSong(){
   wchar_t filename[32768]{};
   OPENFILENAMEW ofn{};ofn.lStructSize=sizeof ofn;ofn.hwndOwner=windowHandle;
@@ -288,7 +294,7 @@ static void openSong(){
   ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_HIDEREADONLY;
   if(!GetOpenFileNameW(&ofn))return;
   if(romListMode){
-    romListMode=false;romTracks.clear();
+    romListMode=false;romScanOnly=false;romModeActive=false;romTracks.clear();
     SendMessageW(listHandle,LB_RESETCONTENT,0,0);
     {std::lock_guard<std::mutex> lock(songsMutex);songs.clear();}
     current=-1;
@@ -319,34 +325,37 @@ static void openRom(){
         std::wstring err=L"ROM could not be recognized: "+widenAscii(inspected.error);
         MessageBoxW(windowHandle,err.c_str(),L"Invalid ROM",MB_OK|MB_ICONWARNING);return;
     }
-    // Check an experimental Sonic 3 cartridge before switching away from the
-    // currently loaded track. Reuse the proven S3K extractor, but fail closed
-    // if this ROM revision needs a different original Z80 bootstrap layout.
+    // Sonic 3 standalone uses a different original sound-driver bootstrap.
+    // Never call the Sonic 3K playback engine for it. We may still import it
+    // in scan-only mode and show the commands that could be identified.
+    bool scanOnly=false;
+    std::wstring scanReason;
     if(inspected.family==mda::SonicRomFamily::Sonic3){
+        scanOnly=true;
+        scanReason=L"Sonic 3 standalone Z80 playback is not implemented yet.";
         if(!inspected.discoveredFromRom){
-            const std::wstring err=L"Sonic 3 ROM recognized, but the stage music table could not be verified.\n\n"+
-                widenAscii(inspected.discoveryMessage)+
-                L"\n\nThe current player has not been changed.";
-            MessageBoxW(windowHandle,err.c_str(),L"Sonic 3 ROM scan",MB_OK|MB_ICONINFORMATION);
-            return;
+            scanReason+=L"\nStage music table not verified: "+widenAscii(inspected.discoveryMessage);
         }
-        const auto bootstrap=mda::findSonic3KZ80Bootstrap(bytes);
-        if(!bootstrap.found){
-            const std::wstring err=L"Found "+std::to_wstring(inspected.tracks.size())+
-                L" distinct stage music IDs in Sonic 3 at $4680.\n\n"+
-                L"However, the original Z80 driver is not supported by this extractor yet: "+
-                widenAscii(bootstrap.message)+
-                L"\n\nWe have NOT switched to an unplayable ROM. Next: implement the standalone Z80 bootstrap.";
-            MessageBoxW(windowHandle,err.c_str(),L"Sonic 3 music IDs discovered",MB_OK|MB_ICONINFORMATION);
-            return;
-        }
+        // Do NOT attempt S3K bootstrap: even a plausible S3K image is not
+        // evidence that Sonic 3's music commands are compatible.
+    }else if(inspected.family==mda::SonicRomFamily::Sonic1 ||
+             inspected.family==mda::SonicRomFamily::Sonic2 ||
+             inspected.family==mda::SonicRomFamily::Unknown){
+        scanOnly=true;
+        scanReason=L"This ROM's original sound driver is not implemented yet.";
+    }
+    if(scanOnly && inspected.tracks.empty()){
+        // A recognized ROM should still be importable even when its song
+        // table can't be validated: show the ROM metadata, not fake tracks.
+        scanReason+=L"\nNo verified music commands were discovered.";
     }
     // Switch to the selected ROM after its basic format checks have passed.
     stopRequested=true;
     requested=-1;
     pauseRequested=false;
     romListMode=true;
-    romModeActive=true;
+    romScanOnly=scanOnly;
+    romModeActive=!scanOnly;
     {std::lock_guard<std::mutex> lock(romMutex);openedRom=std::make_shared<const std::vector<uint8_t>>(std::move(bytes));}
     openedCatalog=std::move(inspected);
     romTracks=openedCatalog.tracks;
@@ -363,6 +372,16 @@ static void openRom(){
         SendMessageW(listHandle,LB_ADDSTRING,0,(LPARAM)label.c_str());
     }
     if(!romTracks.empty())SendMessageW(listHandle,LB_SETCURSEL,0,0);
+    if(scanOnly){
+        showStatus(L"ROM scan only: "+romTitle+L" | "+std::to_wstring(romTracks.size())+
+                   L" discovered IDs | Playback unavailable");
+        MessageBoxW(windowHandle,
+                    (L"ROM opened successfully for analysis.\n\n"+scanReason+
+                     L"\n\nDiscovered music IDs: "+std::to_wstring(romTracks.size())+
+                     L"\nThese are not guaranteed playable tracks.").c_str(),
+                    L"ROM scan-only mode",MB_OK|MB_ICONINFORMATION);
+        return;
+    }
 #ifdef MDA_ROM_AUDIO_ENABLED
     showStatus(L"ROM: "+romTitle+L" | "+widenAscii(openedCatalog.profile)+L" | Select song to play");
 #else
@@ -779,6 +798,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         PostMessageW(windowHandle,WM_STATUS,1,0);
       }
       if(id==CTRL_PLAY){
+        if(romListMode && romScanOnly){showRomPending();return 0;}
         if(romListMode){
 #ifdef MDA_ROM_AUDIO_ENABLED
           int i=(int)SendMessageW(listHandle,LB_GETCURSEL,0,0);
@@ -789,12 +809,13 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
 #endif
         }else pauseRequested=true;
       }
-      if(id==CTRL_STOP)stopRequested=true;
+      if(id==CTRL_STOP && !romScanOnly)stopRequested=true;
       if(id==CTRL_PREV){if(romListMode){int i=(int)SendMessageW(listHandle,LB_GETCURSEL,0,0);int n=(int)romTracks.size();if(n>0){i=(i-1+n)%n;SendMessageW(listHandle,LB_SETCURSEL,i,0);requestSong(i);}}else prevRequested=true;}
       if(id==CTRL_NEXT){if(romListMode){int i=(int)SendMessageW(listHandle,LB_GETCURSEL,0,0);int n=(int)romTracks.size();if(n>0){i=(i+1)%n;SendMessageW(listHandle,LB_SETCURSEL,i,0);requestSong(i);}}else nextRequested=true;}
       if(id==CTRL_LIST && HIWORD(w)==LBN_DBLCLK){
 #ifdef MDA_ROM_AUDIO_ENABLED
-        requestSong((int)SendMessageW(listHandle,LB_GETCURSEL,0,0));
+        if(romListMode && romScanOnly)showRomPending();
+        else requestSong((int)SendMessageW(listHandle,LB_GETCURSEL,0,0));
 #else
         if(romListMode)showRomPending();else requestSong((int)SendMessageW(listHandle,LB_GETCURSEL,0,0));
 #endif
@@ -803,6 +824,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     }
     case WM_STATUS:{
       if(romListMode){
+        if(romScanOnly)return 0;
         if(w==6)showStatus(L"ROM: Starting persistent Z80 audio session...");
         else if(w==5)showStatus(L"ROM: Z80 driver could not generate sound for this selection");
         else if(w==3)showStatus(L"ROM: Failed to initialize audio engine");
