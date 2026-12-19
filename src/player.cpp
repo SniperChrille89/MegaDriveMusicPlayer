@@ -54,6 +54,7 @@ static std::atomic<int> requested{-1}, current{-1};
 static std::atomic<bool> running{true}, pauseRequested{false}, pauseState{false};
 static std::atomic<bool> nextRequested{false}, prevRequested{false}, stopRequested{false};
 static std::atomic<bool> romFadeUiActive{false}; // Expose pending native fade to Play button
+static std::atomic<uint64_t> sonic2SilenceSamples{0}; // real-time playback underrun diagnostics
 static std::atomic<bool> combinedYamaha{false}, analogLowpass{false};
 static std::atomic<bool> monoPlayback{false}; // false = original stereo; true = L+R/2 in both outputs
 static std::atomic<int> analogStrength{45};
@@ -469,6 +470,16 @@ static void audioWorker(){
   constexpr uint64_t AheadThreshold=MegaDriveEngine::Rate*3/50;
   constexpr unsigned InitialFrames=4;
   constexpr unsigned RefillFrames=1;
+  // Sonic 2's original driver generates a much denser DAC/FM command stream
+  // than the Sonic 3 driver. Its 1-frame async refills could routinely
+  // arrive after waveOut ran out of traced samples. Silence padding then
+  // slows the *musical* timeline relative to the real wall clock.
+  // Keep the existing, proven S3K/S3 pipeline unchanged.
+  constexpr uint64_t Sonic2AheadThreshold=MegaDriveEngine::Rate*45/100;
+  constexpr unsigned Sonic2InitialFrames=30;
+  constexpr unsigned Sonic2RefillFrames=8;
+  bool sonic2Session=false;
+  uint64_t lastSonic2DiagTime=0;
   bool romFadePending=false,romFadeComplete=false;
   uint64_t romFadeEnd=0;
 
@@ -500,7 +511,7 @@ static void audioWorker(){
       // session; they retain a shared_ptr until their work completes.
       if(romJobRunning){romJob.wait();romJob.get();romJobRunning=false;}
       if(extending){extendJob.wait();extendJob.get();extending=false;}
-      romStream.reset();activeRomStream=false;
+      romStream.reset();activeRomStream=false;sonic2Session=false;sonic2SilenceSamples=0;
       romFadePending=false;romFadeComplete=false;romFadeEnd=0;
       streamTotalSamples=0;++streamEpoch;
       romJobIndex=-1;
@@ -649,12 +660,14 @@ static void audioWorker(){
             if(rom){
               romJobIndex=pending;romJobRegion=selectedRegion.load();
               auto id=song.musicId;auto hz=romJobRegion;
+              sonic2Session=mda::inspectRom(*rom).family==mda::SonicRomFamily::Sonic2;
+              sonic2SilenceSamples=0;lastSonic2DiagTime=0;
               // A fresh persistent CPU is created for each song, and reused
               // by the asynchronous extension tasks.
               try {
                 romStream=std::make_shared<mda::Sonic3KStream>(*rom,id,hz);
                 auto session=romStream;
-                romJob=std::async(std::launch::async,[session, frames=InitialFrames]{
+                romJob=std::async(std::launch::async,[session, frames=(sonic2Session?Sonic2InitialFrames:InitialFrames)]{
                     auto chunk=session->advanceFrames(frames);
                     mda::RomAudioResult out;
                     out.vgm=std::move(chunk.vgm);out.error=std::move(chunk.error);
@@ -690,11 +703,11 @@ static void audioWorker(){
     // Never reset the emulated chips at the chunk boundary.
     if(activeRomStream && !extending && !romJobRunning && romStream &&
        streamTotalSamples>engine.position() &&
-       streamTotalSamples-engine.position()<AheadThreshold &&
+       streamTotalSamples-engine.position()<(sonic2Session?Sonic2AheadThreshold:AheadThreshold) &&
        !engine.isFading() && !engine.isFinished() && !romFadeComplete) {
         extending=true;extendEpoch=streamEpoch;
         auto session=romStream;
-        extendJob=std::async(std::launch::async,[session, frames=RefillFrames]{return session->advanceFrames(frames);});
+        extendJob=std::async(std::launch::async,[session, frames=(sonic2Session?Sonic2RefillFrames:RefillFrames)]{return session->advanceFrames(frames);});
     }
 #endif
     const uint64_t seek=seekRequested.exchange(UINT64_MAX);
@@ -739,7 +752,19 @@ static void audioWorker(){
               ?streamTotalSamples-engine.position():0;
           const int n=static_cast<int>(std::min<uint64_t>(kFrames,available));
           if(n>0)engine.render(b.data,n);
-          if(n<kFrames)std::memset(b.data+n*2,0,(kFrames-n)*2*sizeof(int16_t));
+          if(n<kFrames){
+            // Silence padding means a late asynchronous Z80 trace. It does NOT
+            // advance the song clock; persistent padding will sound slow.
+            std::memset(b.data+n*2,0,(kFrames-n)*2*sizeof(int16_t));
+            if(sonic2Session){
+              sonic2SilenceSamples.fetch_add(unsigned(kFrames-n));
+              const uint64_t now=GetTickCount64();
+              if(now-lastSonic2DiagTime>=3000){
+                lastSonic2DiagTime=now;
+                PostMessageW(windowHandle,WM_STATUS,8,0);
+              }
+            }
+          }
         }else
 #endif
         engine.render(b.data,kFrames);
@@ -903,6 +928,10 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(w==6)showStatus(L"ROM: Starting persistent Z80 audio session...");
         else if(w==5)showStatus(L"ROM: Z80 driver could not generate sound for this selection");
         else if(w==3)showStatus(L"ROM: Failed to initialize audio engine");
+        else if(w==8 && openedCatalog.family==mda::SonicRomFamily::Sonic2){
+          showStatus(L"Sonic 2 audio buffer underrun: "+std::to_wstring(sonic2SilenceSamples.load())+
+                     L" silent samples accumulated. Please report this number if tempo remains slow.");
+        }
         else if(w==4 || w==1){
           int i=current.load();
           if(i>=0 && i<(int)romTracks.size()){

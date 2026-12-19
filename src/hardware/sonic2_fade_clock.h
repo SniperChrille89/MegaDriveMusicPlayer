@@ -3,9 +3,14 @@
 #include <cstdint>
 
 namespace mda {
-// Sonic 2's documented native fade state at zComRange ($1B80):
-// FadeOutCounter=$1B84, FadeOutDelay=$1B85. Only adjusts the step cadence;
-// the original Z80 code still performs the attenuation on FM and PSG voices.
+// Sonic 2's native fade state at zComRange ($1B80):
+// FadeOutCounter=$1B84, FadeOutDelay=$1B85. Original Sonic 2 Z80 code:
+//   if (FadeOutDelay != 0) { --FadeOutDelay; return; }
+//   --FadeOutCounter; ...attenuate FM and PSG...
+// A zero (NOT one) is therefore required *before* the VBlank interrupt
+// when the next fade step is due. Previously repeatedly writing 1 could
+// starve FM of all attenuation steps while the DAC stopped immediately.
+// This adjusts only step cadence; all FM/PSG writes remain original Z80 code.
 class Sonic2FadeClock {
 public:
     void begin(unsigned frames) noexcept { total_=std::max(1u,frames); elapsed_=0; observed_=finished_=false; }
@@ -21,12 +26,12 @@ public:
         if(!remaining)return;
         unsigned done=40u-std::min(40u,remaining);
         unsigned due=std::min(40u,unsigned(uint64_t(elapsed_)*40u/total_));
-        bus.z80Write(0x1B85, done<due?1:0x7f);
+        bus.z80Write(0x1B85, done<due?0:0x7f);
     }
     template<class Ram> void observe(Ram& bus) noexcept {
         if(!active() || finished_)return;
         unsigned remaining=bus.z80RamRead(0x1B84);
-        if(!observed_){if(remaining==40){observed_=true;elapsed_=1;}return;}
+        if(!observed_){if(remaining>0 && remaining<=40){observed_=true;elapsed_=1;}return;}
         if(!remaining && elapsed_>=total_)finished_=true;
     }
 private:
