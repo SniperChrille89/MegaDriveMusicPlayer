@@ -14,6 +14,65 @@ static bool contains(std::string s,std::string sub){
     std::transform(s.begin(),s.end(),s.begin(),[](unsigned char c){return char(std::toupper(c));});
     return s.find(sub)!=std::string::npos;
 }
+// Stage music mappings are actual ROM bytes, not Sound Test labels.
+// This fixed offset is documented for the original standalone Sonic 3 ROM;
+// it must be validated against each revision or modified cartridge.
+static bool discoverS3StageMusic(const std::vector<uint8_t>& data, RomCatalog& out){
+    constexpr size_t offset=0x4680;
+    constexpr size_t entries=0x20; // stage/act slots only, NOT full music catalog
+    if(data.size()<offset+entries){
+        out.discoveryMessage="ROM too small for Sonic 3 stage music table at $4680";
+        return false;
+    }
+    const uint8_t* bytes=data.data()+offset;
+    // Reject blank/uninitialized or impossible tables. A music command here
+    // must be a nonzero byte in the original driver's low command range.
+    unsigned plausible=0;
+    bool seen[256]{};
+    unsigned unique=0;
+    for(size_t i=0;i<entries;++i){
+        const uint8_t x=bytes[i];
+        if(x>0 && x<=0x70){
+            ++plausible;
+            if(!seen[x]){seen[x]=true;++unique;}
+        }
+    }
+    if(plausible<20 || unique<8){
+        out.discoveryMessage="Stage music table at $4680 failed sanity checks; no invented track list";
+        return false;
+    }
+    // These are zone/act SLOT labels, not titles read from text graphics.
+    // A ROM hack may alter their meaning. The IDs are always taken from ROM.
+    static const char* const kSlotNames[]={
+        "Angel Island - Act 1","Angel Island - Act 2",
+        "Hydrocity - Act 1","Hydrocity - Act 2",
+        "Marble Garden - Act 1","Marble Garden - Act 2",
+        "Carnival Night - Act 1","Carnival Night - Act 2",
+        "Flying Battery - Act 1","Flying Battery - Act 2",
+        "IceCap - Act 1","IceCap - Act 2",
+        "Launch Base - Act 1","Launch Base - Act 2"
+    };
+    const char* hex="0123456789ABCDEF";
+    bool added[256]{};
+    for(size_t i=0;i<entries;++i){
+        const uint8_t command=bytes[i];
+        if(command==0 || command>0x70 || added[command])continue;
+        added[command]=true;
+        std::string label;
+        if(i<sizeof(kSlotNames)/sizeof(kSlotNames[0]))label=kSlotNames[i];
+        else label="Level/bonus slot "+std::to_string(i)+" (unverified)";
+        label+=" [$";
+        label+=hex[command>>4];
+        label+=hex[command&15];
+        label+="]";
+        out.tracks.push_back({command,std::move(label)});
+    }
+    out.discoveredFromRom=!out.tracks.empty();
+    out.discoveryMessage="Read stage-to-music command IDs from ROM offset $4680 (32 slots). "
+       "Title/bonus/boss music and other unmapped songs require separate analysis; "
+       "slot names are provisional, and no Sound Test IDs were assumed.";
+    return out.discoveredFromRom;
+}
 RomCatalog inspectRom(const std::vector<uint8_t>& data){
     RomCatalog r;
     if(data.size()<0x200 || data.size()>32u*1024u*1024u){r.error="Not a plausible Mega Drive ROM size";return r;}
@@ -25,8 +84,33 @@ RomCatalog inspectRom(const std::vector<uint8_t>& data){
     r.productCode=header(data,0x180,14);
     r.region=header(data,0x1f0,16);
     std::string combined=r.domesticTitle+" "+r.overseasTitle;
-    if(contains(combined,"SONIC")&&(contains(combined,"KNUCKLES") || contains(combined,"SONIC 3") || contains(combined,"SONIC THE HEDGEHOG 3"))){
-        r.profile="Sonic 3 / Sonic & Knuckles family (candidate)";
+    // Distinguish the cartridges before installing any sound-test profile.
+    // Sonic 3 standalone uses the Z80 family, but its driver/program and
+    // exact song mapping require verification with that cartridge.
+    const bool sonicTitle=contains(combined,"SONIC");
+    const bool sonic3=sonicTitle && (contains(combined,"SONIC 3") || contains(combined,"SONIC THE HEDGEHOG 3"));
+    const bool knuckles=sonicTitle && contains(combined,"KNUCKLES");
+    if(sonic3 && !knuckles){
+        r.family=SonicRomFamily::Sonic3;
+        r.profile="Sonic 3 standalone (experimental Z80 adapter)";
+    } else if(sonicTitle && knuckles){
+        r.family=SonicRomFamily::Sonic3AndKnuckles;
+        r.profile="Sonic 3 & Knuckles (verified catalog)";
+    } else if(sonicTitle && (contains(combined,"SONIC 2") || contains(combined,"SONIC THE HEDGEHOG 2"))){
+        r.family=SonicRomFamily::Sonic2;
+        r.profile="Sonic 2 (68000 driver; not implemented)";
+    } else if(sonicTitle && (contains(combined,"SONIC THE HEDGEHOG") || contains(combined,"SONIC 1"))){
+        r.family=SonicRomFamily::Sonic1;
+        r.profile="Sonic 1 (68000 driver; not implemented)";
+    } else {
+        r.profile="Unknown sound driver (no song catalog)";
+    }
+    if(r.family==SonicRomFamily::Sonic3){
+        // Dynamically read music commands from THIS ROM, not the S3K list.
+        r.hasSoundTestProfile=discoverS3StageMusic(data,r);
+        return r;
+    }
+    if(r.family==SonicRomFamily::Sonic3AndKnuckles){
         r.hasSoundTestProfile=true;
         // Names correspond to the original Sonic 3 & Knuckles Sound Test ID
         // constants (sonicretro/skdisasm/sonic3k.constants.asm). IDs remain
@@ -94,11 +178,8 @@ RomCatalog inspectRom(const std::vector<uint8_t>& data){
             label += ']';
             r.tracks.push_back({uint8_t(i),label});
         }
-        r.tracks.push_back({0xDC,"Sonic & Knuckles Credits [$DC]"});
-    } else if(contains(combined,"SONIC THE HEDGEHOG") || contains(combined,"SONIC 1")){
-        r.profile="Sonic 1 (68000 driver; not implemented)";
-    } else {
-        r.profile="Unknown sound driver (no song catalog)";
+        if(r.family==SonicRomFamily::Sonic3AndKnuckles)
+            r.tracks.push_back({0xDC,"Sonic & Knuckles Credits [$DC]"});
     }
     return r;
 }

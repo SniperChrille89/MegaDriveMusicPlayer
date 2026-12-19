@@ -28,6 +28,7 @@
 #endif
 #include "engine.h"
 #include "hardware/rom_catalog.h"
+#include "hardware/sonic_driver_image.h"
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "comctl32.lib")
@@ -318,8 +319,29 @@ static void openRom(){
         std::wstring err=L"ROM could not be recognized: "+widenAscii(inspected.error);
         MessageBoxW(windowHandle,err.c_str(),L"Invalid ROM",MB_OK|MB_ICONWARNING);return;
     }
-    // The emulator-driver path isn't connected to audio output yet. Make the
-    // selection visible in the existing playlist, without pretending it plays.
+    // Check an experimental Sonic 3 cartridge before switching away from the
+    // currently loaded track. Reuse the proven S3K extractor, but fail closed
+    // if this ROM revision needs a different original Z80 bootstrap layout.
+    if(inspected.family==mda::SonicRomFamily::Sonic3){
+        if(!inspected.discoveredFromRom){
+            const std::wstring err=L"Sonic 3 ROM recognized, but the stage music table could not be verified.\n\n"+
+                widenAscii(inspected.discoveryMessage)+
+                L"\n\nThe current player has not been changed.";
+            MessageBoxW(windowHandle,err.c_str(),L"Sonic 3 ROM scan",MB_OK|MB_ICONINFORMATION);
+            return;
+        }
+        const auto bootstrap=mda::findSonic3KZ80Bootstrap(bytes);
+        if(!bootstrap.found){
+            const std::wstring err=L"Found "+std::to_wstring(inspected.tracks.size())+
+                L" distinct stage music IDs in Sonic 3 at $4680.\n\n"+
+                L"However, the original Z80 driver is not supported by this extractor yet: "+
+                widenAscii(bootstrap.message)+
+                L"\n\nWe have NOT switched to an unplayable ROM. Next: implement the standalone Z80 bootstrap.";
+            MessageBoxW(windowHandle,err.c_str(),L"Sonic 3 music IDs discovered",MB_OK|MB_ICONINFORMATION);
+            return;
+        }
+    }
+    // Switch to the selected ROM after its basic format checks have passed.
     stopRequested=true;
     requested=-1;
     pauseRequested=false;
@@ -342,7 +364,7 @@ static void openRom(){
     }
     if(!romTracks.empty())SendMessageW(listHandle,LB_SETCURSEL,0,0);
 #ifdef MDA_ROM_AUDIO_ENABLED
-    showStatus(L"ROM: "+romTitle+L" | Select song and press Play (Z80 rendering in memory)");
+    showStatus(L"ROM: "+romTitle+L" | "+widenAscii(openedCatalog.profile)+L" | Select song to play");
 #else
     showStatus(L"ROM: "+romTitle+L" | ROM audio disabled in this build");
 #endif

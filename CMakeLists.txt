@@ -48,6 +48,11 @@ if(BUILD_TESTING)
     add_test(NAME rom_catalog COMMAND mda_test_rom_catalog)
 endif()
 
+# Read ROM-derived track commands independently of the Windows audio GUI.
+add_executable(mda_sonic_music_scan tools/sonic_music_scan.cpp)
+target_link_libraries(mda_sonic_music_scan PRIVATE mda_rom_catalog)
+target_compile_features(mda_sonic_music_scan PRIVATE cxx_std_17)
+
 add_executable(mda_rom_probe tools/rom_probe.cpp)
 target_link_libraries(mda_rom_probe PRIVATE mda_audio_bus)
 target_compile_features(mda_rom_probe PRIVATE cxx_std_17)
@@ -161,7 +166,7 @@ add_executable(MegaDriveAudio WIN32
 target_compile_features(MegaDriveAudio PRIVATE cxx_std_17)
 target_include_directories(MegaDriveAudio PRIVATE src)
 target_compile_definitions(MegaDriveAudio PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(MegaDriveAudio PRIVATE mda_rom_catalog winmm comdlg32 comctl32 user32 gdi32 shell32)
+target_link_libraries(MegaDriveAudio PRIVATE mda_rom_catalog mda_sonic_driver_image winmm comdlg32 comctl32 user32 gdi32 shell32)
 if(MDA_ENABLE_Z80)
     target_link_libraries(MegaDriveAudio PRIVATE mda_stem_export)
     target_compile_definitions(MegaDriveAudio PRIVATE MDA_ROM_AUDIO_ENABLED=1)
