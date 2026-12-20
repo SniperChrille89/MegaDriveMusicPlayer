@@ -303,6 +303,13 @@ if(BUILD_TESTING)
     add_test(NAME playback_plus_3db_preserves_stems COMMAND mda_test_playback_gain)
 endif()
 
+# v0.84 – Per-channel trims must leave the calibrated 100% reference untouched.
+if(BUILD_TESTING)
+  add_executable(mda_test_relative_channel_mix tests/test_channel_relative_gain.cpp)
+  target_link_libraries(mda_test_relative_channel_mix PRIVATE mda_wav_render)
+  add_test(NAME channel_mix_100pct_reference_and_psg_mute COMMAND mda_test_relative_channel_mix)
+endif()
+
 if(NOT WIN32)
     message(STATUS "Non-Windows host: building portable CPU/bus tests only")
     return()
@@ -344,3 +351,4 @@ else()
     target_link_options(MegaDriveAudio PRIVATE -municode)
 endif()
 set_target_properties(MegaDriveAudio PROPERTIES OUTPUT_NAME "MegaDriveAudio")
+

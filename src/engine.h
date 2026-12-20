@@ -25,6 +25,9 @@ public:
     void stop();
     // Gain percentages: 0 = mute, 100 = original v0.4 level, 200 = twice that level.
     void setVolumes(int psg, int fm, int dac, int master);
+    // Relative per-chip-channel listening trims. 100% is the calibrated v0.83 mix.
+    // Index: FM1..FM5, FM6/DAC, PSG. Not applied to offline exports.
+    void setChannelPercents(const std::array<int,7>& percentages);
     // Playback-only output trim. Offline renders and individual stems remain at
     // the unboosted reference level unless explicitly opted in.
     void setPlaybackGainDb3(bool enabled) { playbackGain_=enabled ? 1.4125375446f : 1.f; }
@@ -109,6 +112,8 @@ private:
     static constexpr int PauseTailFrames = Rate / 2;
     float psgGain_=1.f, fmGain_=1.f, dacGain_=1.f, masterGain_=1.f;
     float playbackGain_=1.f;
+    std::array<float,7> channelTrims_{{1.f,1.f,1.f,1.f,1.f,1.f,1.f}};
+    bool channelTrimsActive_=false;
     bool yamahaCombined_=false, analogLowpassEnabled_=false;
     int lowpassStrength_=45;
     float lowpassL_=0, lowpassR_=0;

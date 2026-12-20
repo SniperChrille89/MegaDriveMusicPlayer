@@ -174,6 +174,15 @@ void MegaDriveEngine::setVolumes(int psg, int fm, int dac, int master) {
     dacGain_=std::clamp(dac,0,200)/100.f;
     masterGain_=std::clamp(master,0,200)/100.f;
 }
+void MegaDriveEngine::setChannelPercents(const std::array<int,7>& percentages) {
+    bool changed=false;
+    for(size_t i=0;i<percentages.size();++i) {
+        const int percent=std::clamp(percentages[i],0,200);
+        channelTrims_[i]=percent/100.f;
+        changed|=percent!=100;
+    }
+    channelTrimsActive_=changed;
+}
 void MegaDriveEngine::setAnalogLowpass(bool enabled, int strengthPercent) {
     analogLowpassEnabled_=enabled;
     lowpassStrength_=std::clamp(strengthPercent,5,95);
@@ -307,6 +316,17 @@ void MegaDriveEngine::sample(int16_t* output) {
         clockYMWrite();
         const bool dacSlot=ym_.dacen && ((ym_.cycles>>2)==1);
         OPN2_Clock(&ym_,b);
+        // Chip output is time-division multiplexed, one channel per YM slot.
+        // At the default 100% we do no arithmetic at all: v0.83 stays bit-identical.
+        // FM6 and its DAC share the physical sixth output slot.
+        if(channelTrimsActive_) {
+            static constexpr int slotToChannel[6]={1,5,3,0,4,2};
+            const int channel=slotToChannel[(ym_.cycles+23)%24/4];
+            if(channelTrims_[channel]!=1.f) {
+                b[0]=static_cast<Bit16s>(std::clamp(int(std::lround(float(b[0])*channelTrims_[channel])),-32768,32767));
+                b[1]=static_cast<Bit16s>(std::clamp(int(std::lround(float(b[1])*channelTrims_[channel])),-32768,32767));
+            }
+        }
         // In YM2612 mode each OPN2_Clock returns an analog output slot;
         // preserve the tiny ladder-DAC sign leakage in the same path.
         // Division by 256 follows the project's pre-existing gain staging.
@@ -337,7 +357,7 @@ void MegaDriveEngine::sample(int16_t* output) {
         if(--index<0)index=FirTaps-1;
     }
     psg_.clock=(double)psgClock_*psgScale;
-    const float psg=(paused_?0.0f:psg_.render()*psgGain_*.23f);
+    const float psg=(paused_?0.0f:psg_.render()*psgGain_*channelTrims_[6]*.23f);
     lastPsg_=psg;
     // Both buses originate in the same Nuked YM2612 output. Combined mode
     // uses a single gain for the full output and is the reference for checking

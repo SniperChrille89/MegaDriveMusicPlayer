@@ -37,7 +37,7 @@
 #pragma comment(lib, "comctl32.lib")
 
 struct Song {std::wstring path, title; bool fromRom=false; uint8_t musicId=0;};
-static HWND windowHandle{}, listHandle{}, statusHandle{}, profileHandle{};
+static HWND windowHandle{}, listHandle{}, statusHandle{}, profileHandle{}, nowPlayingHandle{};
 static mda::RomCatalog openedCatalog;
 static std::vector<mda::RomTrack> romTracks;
 static bool romListMode=false;
@@ -61,7 +61,15 @@ static std::wstring getRomAudioFailure() {
 }
 
 static std::wstring romTitle;
-static std::array<HWND,4> sliderHandles{}, percentHandles{};
+static std::array<HWND,8> sliderHandles{}, percentHandles{};
+static std::array<std::atomic<int>,7> channelPercent{{100,100,100,100,100,100,100}};
+static HBRUSH uiBackgroundBrush{}, uiPanelBrush{};
+static constexpr COLORREF UiBackground=RGB(32,34,37);
+static constexpr COLORREF UiPanel=RGB(41,43,47);
+static constexpr COLORREF UiText=RGB(205,205,207);
+static constexpr COLORREF UiMuted=RGB(159,161,165);
+static constexpr COLORREF UiAccent=RGB(239,169,46);
+static HFONT uiFont{}, uiHeaderFont{};
 static std::array<std::atomic<int>,4> volumePercent{{75,120,110,100}}; // PSG, FM, DAC, Master: user-tested defaults
 static std::vector<Song> songs;
 static std::mutex songsMutex;
@@ -87,7 +95,7 @@ static std::atomic<int> selectedTimingProfile{0}; // preserve VGM timestamps by 
 static std::atomic<int> currentFileRate{60};
 static std::atomic<bool> currentFileRateDeclared{false};
 static std::thread audioThread;
-static const int CTRL_OPEN=101,CTRL_PLAY=102,CTRL_PREV=103,CTRL_NEXT=104,CTRL_STOP=106,CTRL_LIST=105,CTRL_PSG=201,CTRL_FM=202,CTRL_DAC=203,CTRL_MASTER=204,CTRL_PAL=301,CTRL_NTSC=302,CTRL_PROFILE=303,CTRL_COMBINED=304,CTRL_LOWPASS=305,CTRL_FILTER_STRENGTH=306,CTRL_OPEN_ROM=307,CTRL_ROM_LIST=308,CTRL_EXPORT_STEMS=309,CTRL_MONO=310;
+static const int CTRL_OPEN=101,CTRL_PLAY=102,CTRL_PREV=103,CTRL_NEXT=104,CTRL_STOP=106,CTRL_LIST=105,CTRL_PSG=201,CTRL_FM=202,CTRL_DAC=203,CTRL_MASTER=204,CTRL_PAL=301,CTRL_NTSC=302,CTRL_PROFILE=303,CTRL_COMBINED=304,CTRL_LOWPASS=305,CTRL_FILTER_STRENGTH=306,CTRL_OPEN_ROM=307,CTRL_ROM_LIST=308,CTRL_EXPORT_STEMS=309,CTRL_MONO=310,CTRL_FM1=401,CTRL_FM2=402,CTRL_FM3=403,CTRL_FM4=404,CTRL_FM5=405,CTRL_DAC_TRIM=406,CTRL_PSG_TRIM=407,CTRL_MASTER_TRIM=408;
 static const UINT WM_STATUS=WM_APP+10;
 static const UINT WM_EXPORT_DONE=WM_APP+45;
 static const UINT WM_EXPORT_PROGRESS=WM_APP+46;
@@ -841,6 +849,11 @@ static void audioWorker(){
       if(loaded && !engine.isFinished()){
         engine.setVolumes(volumePercent[0].load(),volumePercent[1].load(),
                           volumePercent[2].load(),volumePercent[3].load());
+        // Static, per-channel multipliers. Keep the 75/120/110 hardware-mix baseline.
+        // 100% on every user-facing control is bit-identical to v0.83 playback.
+        engine.setChannelPercents({channelPercent[0].load(),channelPercent[1].load(),
+            channelPercent[2].load(),channelPercent[3].load(),channelPercent[4].load(),
+            channelPercent[5].load(),channelPercent[6].load()});
         // +3 dB reference playback level, downstream of the chip mix.
         // The Master slider remains 100% at its default, and stem/WAV
         // export keeps its existing calibrated, unboosted PCM levels.
@@ -909,84 +922,133 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
   switch(msg){
     case WM_CREATE:{
       INITCOMMONCONTROLSEX ic{};ic.dwSize=sizeof(ic);ic.dwICC=ICC_BAR_CLASSES;InitCommonControlsEx(&ic);
-      CreateWindowW(L"STATIC",L"Region:",WS_CHILD|WS_VISIBLE,12,17,59,21,hwnd,nullptr,nullptr,nullptr);
-      CreateWindowW(L"BUTTON",L"PAL 50 Hz",WS_CHILD|WS_VISIBLE|BS_AUTORADIOBUTTON|WS_GROUP,
-                    76,12,103,28,hwnd,(HMENU)CTRL_PAL,nullptr,nullptr);
-      CreateWindowW(L"BUTTON",L"NTSC 60 Hz",WS_CHILD|WS_VISIBLE|BS_AUTORADIOBUTTON,
-                    183,12,113,28,hwnd,(HMENU)CTRL_NTSC,nullptr,nullptr);
+      uiBackgroundBrush=CreateSolidBrush(UiBackground);
+      uiPanelBrush=CreateSolidBrush(UiPanel);
+      uiFont=CreateFontW(-17,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
+      uiHeaderFont=CreateFontW(-27,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
+      auto label=[&](const wchar_t* text,int x,int y,int w,int h,bool header=false)->HWND{
+          HWND control=CreateWindowW(L"STATIC",text,WS_CHILD|WS_VISIBLE,x,y,w,h,hwnd,nullptr,nullptr,nullptr);
+          SendMessageW(control,WM_SETFONT,(WPARAM)(header?uiHeaderFont:uiFont),TRUE);
+          return control;
+      };
+      label(L"SONIC SOUNDTRACKER",24,15,440,40,true);
+      label(L"ORIGINAL ROM AUDIO PLAYER",26,52,350,21);
+      CreateWindowW(L"BUTTON",L"Open ROM",WS_CHILD|WS_VISIBLE,650,24,130,33,hwnd,(HMENU)CTRL_OPEN_ROM,nullptr,nullptr);
+      CreateWindowW(L"BUTTON",L"Open VGM / VGZ",WS_CHILD|WS_VISIBLE,790,24,156,33,hwnd,(HMENU)CTRL_OPEN,nullptr,nullptr);
+      label(L"TRACKLIST",24,98,350,27);
+      listHandle=CreateWindowExW(0,L"LISTBOX",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS,
+              24,132,340,558,hwnd,(HMENU)CTRL_LIST,nullptr,nullptr);
+      SendMessageW(listHandle,WM_SETFONT,(WPARAM)uiFont,TRUE);
+      statusHandle=label(L"Open a ROM or VGM to begin",24,710,340,22);
+      label(L"NOW PLAYING",396,89,540,24);
+      nowPlayingHandle=label(L"No track selected",396,112,550,25);
+      label(L"REGION",396,140,110,24);
+      CreateWindowW(L"BUTTON",L"50 Hz / PAL",WS_CHILD|WS_VISIBLE|BS_AUTORADIOBUTTON|WS_GROUP,
+                    395,166,135,27,hwnd,(HMENU)CTRL_PAL,nullptr,nullptr);
+      CreateWindowW(L"BUTTON",L"60 Hz / NTSC",WS_CHILD|WS_VISIBLE|BS_AUTORADIOBUTTON,
+                    542,166,147,27,hwnd,(HMENU)CTRL_NTSC,nullptr,nullptr);
       SendMessageW(GetDlgItem(hwnd,CTRL_NTSC),BM_SETCHECK,BST_CHECKED,0);
-      CreateWindowW(L"STATIC",L"Music timing:",WS_CHILD|WS_VISIBLE,12,57,95,22,hwnd,nullptr,nullptr,nullptr);
+      label(L"MUSIC TIMING",706,140,200,24);
       profileHandle=CreateWindowW(WC_COMBOBOXW,L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST|WS_VSCROLL,
-                          110,51,457,180,hwnd,(HMENU)CTRL_PROFILE,nullptr,nullptr);
-      SendMessageW(profileHandle,CB_ADDSTRING,0,(LPARAM)L"Original VGM timing (all games)");
-      SendMessageW(profileHandle,CB_ADDSTRING,0,(LPARAM)L"Sonic 1 - PAL 50Hz VBlank slowdown");
-      SendMessageW(profileHandle,CB_ADDSTRING,0,(LPARAM)L"Sonic 3 & Knuckles - PAL compensated (~97.2%)");
+                          705,166,241,165,hwnd,(HMENU)CTRL_PROFILE,nullptr,nullptr);
+      SendMessageW(profileHandle,CB_ADDSTRING,0,(LPARAM)L"Original game timing");
+      SendMessageW(profileHandle,CB_ADDSTRING,0,(LPARAM)L"Sonic 1 PAL slowdown");
+      SendMessageW(profileHandle,CB_ADDSTRING,0,(LPARAM)L"Sonic 3K PAL compensation");
       SendMessageW(profileHandle,CB_SETCURSEL,0,0);
-      listHandle=CreateWindowExW(WS_EX_CLIENTEDGE,L"LISTBOX",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|LBS_NOTIFY,
-        12,105,555,213,hwnd,(HMENU)CTRL_LIST,nullptr,nullptr);
-      CreateWindowW(L"BUTTON",L"Open VGM / VGZ",WS_CHILD|WS_VISIBLE,415,10,152,31,hwnd,(HMENU)CTRL_OPEN,nullptr,nullptr);
-      CreateWindowW(L"BUTTON",L"Open ROM",WS_CHILD|WS_VISIBLE,302,10,110,31,hwnd,(HMENU)CTRL_OPEN_ROM,nullptr,nullptr);
-      CreateWindowW(L"BUTTON",L"<<",WS_CHILD|WS_VISIBLE,70,331,90,36,hwnd,(HMENU)CTRL_PREV,nullptr,nullptr);
-      CreateWindowW(L"BUTTON",L"Play / Pause",WS_CHILD|WS_VISIBLE,171,331,135,36,hwnd,(HMENU)CTRL_PLAY,nullptr,nullptr);
-      CreateWindowW(L"BUTTON",L"Stop",WS_CHILD|WS_VISIBLE,317,331,85,36,hwnd,(HMENU)CTRL_STOP,nullptr,nullptr);
-      CreateWindowW(L"BUTTON",L">>",WS_CHILD|WS_VISIBLE,413,331,90,36,hwnd,(HMENU)CTRL_NEXT,nullptr,nullptr);
-      CreateWindowW(L"BUTTON",L"Export 7 Channel WAVs...",WS_CHILD|WS_VISIBLE,
-        314,625,252,29,hwnd,(HMENU)(INT_PTR)CTRL_EXPORT_STEMS,nullptr,nullptr);
-      CreateWindowW(L"BUTTON",L"Mono playback (L + R mix)",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,
-        14,663,290,27,hwnd,(HMENU)(INT_PTR)CTRL_MONO,nullptr,nullptr);
-      statusHandle=CreateWindowW(L"STATIC",L"Select PAL or NTSC, then open a VGM/VGZ",WS_CHILD|WS_VISIBLE,
-        12,83,555,20,hwnd,nullptr,nullptr,nullptr);
-      // Four independent mix buses; 100% is the original v0.4 mix level.
-      const wchar_t* names[]={L"PSG",L"FM",L"DAC",L"Master"};
-      const int ids[]={CTRL_PSG,CTRL_FM,CTRL_DAC,CTRL_MASTER};
-      for(int i=0;i<4;i++){
-        const int y=383+i*43;
-        CreateWindowW(L"STATIC",names[i],WS_CHILD|WS_VISIBLE,14,y+6,75,24,
-                      hwnd,nullptr,nullptr,nullptr);
+      CreateWindowW(L"BUTTON",L"Previous",WS_CHILD|WS_VISIBLE,396,212,105,38,hwnd,(HMENU)CTRL_PREV,nullptr,nullptr);
+      CreateWindowW(L"BUTTON",L"Play / Pause",WS_CHILD|WS_VISIBLE,510,212,176,38,hwnd,(HMENU)CTRL_PLAY,nullptr,nullptr);
+      CreateWindowW(L"BUTTON",L"Stop",WS_CHILD|WS_VISIBLE,695,212,103,38,hwnd,(HMENU)CTRL_STOP,nullptr,nullptr);
+      CreateWindowW(L"BUTTON",L"Next",WS_CHILD|WS_VISIBLE,807,212,139,38,hwnd,(HMENU)CTRL_NEXT,nullptr,nullptr);
+      CreateWindowW(L"BUTTON",L"Mono playback",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,
+        396,267,200,25,hwnd,(HMENU)(INT_PTR)CTRL_MONO,nullptr,nullptr);
+      label(L"CHANNEL MIXER  ·  100% = ORIGINAL MIX",396,313,550,28);
+      // Seven per-channel listening trims: the existing PSG 75 / FM 120 /
+      // DAC 110 levels are unchanged internally. The eighth is Master.
+      const wchar_t* names[]={L"FM1",L"FM2",L"FM3",L"FM4",L"FM5",L"FM6 / DAC",L"PSG",L"MASTER"};
+      const int ids[]={CTRL_FM1,CTRL_FM2,CTRL_FM3,CTRL_FM4,CTRL_FM5,CTRL_DAC_TRIM,CTRL_PSG_TRIM,CTRL_MASTER_TRIM};
+      for(int i=0;i<8;i++){
+        const int y=352+i*39;
+        label(names[i],398,y+4,130,25);
         sliderHandles[i]=CreateWindowExW(0,TRACKBAR_CLASSW,L"",WS_CHILD|WS_VISIBLE|TBS_HORZ|TBS_NOTICKS,
-                              96,y,385,32,hwnd,(HMENU)(INT_PTR)ids[i],nullptr,nullptr);
+                              530,y,323,31,hwnd,(HMENU)(INT_PTR)ids[i],nullptr,nullptr);
         SendMessageW(sliderHandles[i],TBM_SETRANGE,TRUE,MAKELPARAM(0,200));
-        SendMessageW(sliderHandles[i],TBM_SETPOS,TRUE,volumePercent[i].load());
-        percentHandles[i]=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_RIGHT,
-                                  489,y+5,72,25,hwnd,nullptr,nullptr,nullptr);
-        std::wstring value=std::to_wstring(volumePercent[i].load())+L" %";
-        SetWindowTextW(percentHandles[i],value.c_str());
+        SendMessageW(sliderHandles[i],TBM_SETPOS,TRUE,100);
+        percentHandles[i]=label(L"100 %",862,y+4,77,25);
       }
-      CreateWindowW(L"BUTTON",L"Yamaha combined output (diagnostic: DAC follows FM)",
-                    WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,14,562,460,25,hwnd,
-                    (HMENU)CTRL_COMBINED,nullptr,nullptr);
-      CreateWindowW(L"BUTTON",L"Optional low-pass filter",
-                    WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,14,594,210,25,hwnd,
-                    (HMENU)CTRL_LOWPASS,nullptr,nullptr);
+      CreateWindowW(L"BUTTON",L"Export 7 Channel WAVs...",WS_CHILD|WS_VISIBLE,
+        694,700,252,31,hwnd,(HMENU)(INT_PTR)CTRL_EXPORT_STEMS,nullptr,nullptr);
+      // Retain diagnostic switches and optional analog coloration, without
+      // adding any render-loop GUI animations or periodic timers.
+      CreateWindowW(L"BUTTON",L"YM combined (diagnostic)",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,
+                     396,671,220,25,hwnd,(HMENU)CTRL_COMBINED,nullptr,nullptr);
+      CreateWindowW(L"BUTTON",L"Low-pass",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,
+                     396,700,112,25,hwnd,(HMENU)CTRL_LOWPASS,nullptr,nullptr);
       lowpassSlider=CreateWindowExW(0,TRACKBAR_CLASSW,L"",WS_CHILD|WS_VISIBLE|TBS_HORZ|TBS_NOTICKS,
-                    227,592,250,30,hwnd,(HMENU)CTRL_FILTER_STRENGTH,nullptr,nullptr);
+                     510,699,115,29,hwnd,(HMENU)CTRL_FILTER_STRENGTH,nullptr,nullptr);
       SendMessageW(lowpassSlider,TBM_SETRANGE,TRUE,MAKELPARAM(5,95));
       SendMessageW(lowpassSlider,TBM_SETPOS,TRUE,45);
-      lowpassLabel=CreateWindowW(L"STATIC",L"45 %",WS_CHILD|WS_VISIBLE,484,595,75,24,hwnd,nullptr,nullptr,nullptr);
-      HFONT font=(HFONT)GetStockObject(DEFAULT_GUI_FONT);
-      for(HWND h: {listHandle,statusHandle,GetDlgItem(hwnd,CTRL_OPEN),GetDlgItem(hwnd,CTRL_OPEN_ROM),GetDlgItem(hwnd,CTRL_PREV),GetDlgItem(hwnd,CTRL_PLAY),GetDlgItem(hwnd,CTRL_STOP),GetDlgItem(hwnd,CTRL_NEXT)})
-        SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
-      for(HWND h:percentHandles)SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
-      SendMessageW(profileHandle,WM_SETFONT,(WPARAM)font,TRUE);
-      for(HWND h: {GetDlgItem(hwnd,CTRL_PAL),GetDlgItem(hwnd,CTRL_NTSC)})
-        SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
-
+      lowpassLabel=label(L"45 %",633,702,57,24);
+      // Plain Windows controls are used rather than GPU effects to preserve CPU budget.
+      for(int id: {CTRL_OPEN,CTRL_OPEN_ROM,CTRL_PREV,CTRL_PLAY,CTRL_STOP,CTRL_NEXT,CTRL_EXPORT_STEMS,
+                    CTRL_PAL,CTRL_NTSC,CTRL_MONO,CTRL_COMBINED,CTRL_LOWPASS})
+        SendMessageW(GetDlgItem(hwnd,id),WM_SETFONT,(WPARAM)uiFont,TRUE);
+      SendMessageW(profileHandle,WM_SETFONT,(WPARAM)uiFont,TRUE);
       return 0;
+    }
+    case WM_MEASUREITEM: {
+      auto* item=reinterpret_cast<MEASUREITEMSTRUCT*>(l);
+      if(item && item->CtlID==CTRL_LIST){item->itemHeight=30;return TRUE;}
+      break;
+    }
+    case WM_DRAWITEM: {
+      auto* item=reinterpret_cast<DRAWITEMSTRUCT*>(l);
+      if(!item || item->CtlID!=CTRL_LIST || item->itemID==(UINT)-1)break;
+      const bool selected=(item->itemState & ODS_SELECTED)!=0;
+      HBRUSH brush=CreateSolidBrush(selected?RGB(57,58,60):UiPanel);
+      FillRect(item->hDC,&item->rcItem,brush);DeleteObject(brush);
+      wchar_t text[512]{};
+      SendMessageW(listHandle,LB_GETTEXT,item->itemID,(LPARAM)text);
+      const bool playing=(int)item->itemID==current.load();
+      SetTextColor(item->hDC,playing?UiAccent:(selected?RGB(226,226,228):UiText));
+      SetBkMode(item->hDC,TRANSPARENT);
+      HFONT old=(HFONT)SelectObject(item->hDC,uiFont);
+      RECT rect=item->rcItem;rect.left+=12;
+      DrawTextW(item->hDC,text,-1,&rect,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+      SelectObject(item->hDC,old);
+      return TRUE;
+    }
+    case WM_CTLCOLORSTATIC: {
+      HDC dc=(HDC)w;
+      SetTextColor(dc,UiText);SetBkColor(dc,UiBackground);
+      return (LRESULT)uiBackgroundBrush;
+    }
+    case WM_CTLCOLORLISTBOX: {
+      HDC dc=(HDC)w;
+      SetTextColor(dc,UiText);SetBkColor(dc,UiPanel);
+      return (LRESULT)uiPanelBrush;
+    }
+    case WM_ERASEBKGND: {
+      RECT rect{};GetClientRect(hwnd,&rect);
+      FillRect((HDC)w,&rect,uiBackgroundBrush);
+      return TRUE;
     }
     case WM_HSCROLL:{
       HWND source=(HWND)l;
-      for(int i=0;i<4;i++)if(source==sliderHandles[i]){
+      for(int i=0;i<8;i++)if(source==sliderHandles[i]){
         const int value=(int)SendMessageW(source,TBM_GETPOS,0,0);
-        volumePercent[i].store(value);
-        const std::wstring label=std::to_wstring(value)+L" %";
-        SetWindowTextW(percentHandles[i],label.c_str());
+        if(i<7)channelPercent[i].store(value);
+        else volumePercent[3].store(value);
+        const std::wstring text=std::to_wstring(value)+L" %";
+        SetWindowTextW(percentHandles[i],text.c_str());
         break;
       }
       if(source==lowpassSlider){
-        int value=(int)SendMessageW(lowpassSlider,TBM_GETPOS,0,0);
+        const int value=(int)SendMessageW(lowpassSlider,TBM_GETPOS,0,0);
         analogStrength=value;
-        std::wstring label=std::to_wstring(value)+L" %";
-        SetWindowTextW(lowpassLabel,label.c_str());
+        const std::wstring text=std::to_wstring(value)+L" %";
+        SetWindowTextW(lowpassLabel,text.c_str());
       }
       return 0;
     }
@@ -1048,6 +1110,8 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
       return 0;
     }
     case WM_STATUS:{
+      // Redraw the playlist only on state changes, never per audio frame.
+      if(listHandle)InvalidateRect(listHandle,nullptr,FALSE);
       if(romListMode){
         if(romScanOnly)return 0;
         if(w==6)showStatus(openedCatalog.family==mda::SonicRomFamily::Sonic1
@@ -1081,6 +1145,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         else if(w==4 || w==1){
           int i=current.load();
           if(i>=0 && i<(int)romTracks.size()){
+            SetWindowTextW(nowPlayingHandle,widenAscii(romTracks[i].label).c_str());
             showStatus(L"ROM playback: "+widenAscii(romTracks[i].label)+L" | "+(selectedRegion.load()==50?L"PAL":L"NTSC")+
                 (openedCatalog.family==mda::SonicRomFamily::Sonic1
                     ? L" | Sonic 1 Motorola 68000" : L" | continuous original Z80 driver"));
@@ -1102,6 +1167,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
           const int profile=selectedTimingProfile.load();
           const std::wstring timing=profile==0?L"VGM original timing":
               (profile==1?L"Sonic 1 timing":L"Sonic 3K timing (approx.)");
+          SetWindowTextW(nowPlayingHandle,title.c_str());
           showStatus(region+L" | "+timing+L" | "+source+L" | "+title);
           SendMessageW(listHandle,LB_SETCURSEL,i,0);
         }
@@ -1118,7 +1184,13 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
          MB_OK|(w?MB_ICONINFORMATION:MB_ICONERROR));}
       return 0;
     }
-    case WM_DESTROY:running=false;PostQuitMessage(0);return 0;
+    case WM_DESTROY:
+      running=false;
+      if(uiFont)DeleteObject(uiFont);
+      if(uiHeaderFont)DeleteObject(uiHeaderFont);
+      if(uiBackgroundBrush)DeleteObject(uiBackgroundBrush);
+      if(uiPanelBrush)DeleteObject(uiPanelBrush);
+      PostQuitMessage(0);return 0;
   }
   return DefWindowProcW(hwnd,msg,w,l);
 }
@@ -1126,8 +1198,8 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR,int show){
   WNDCLASSW wc{};wc.lpfnWndProc=wndProc;wc.hInstance=inst;wc.lpszClassName=L"MegaDriveAudioPlayerClass";
   wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);
   if(!RegisterClassW(&wc))return 1;
-  windowHandle=CreateWindowExW(0,wc.lpszClassName,L"Mega Drive Audio — Desktop Test",WS_OVERLAPPEDWINDOW,
-    CW_USEDEFAULT,CW_USEDEFAULT,595,770,nullptr,nullptr,inst,nullptr);
+  windowHandle=CreateWindowExW(0,wc.lpszClassName,L"Sonic Soundtracker Desktop v0.84",WS_OVERLAPPEDWINDOW,
+    CW_USEDEFAULT,CW_USEDEFAULT,980,810,nullptr,nullptr,inst,nullptr);
   if(!windowHandle)return 2;
   ShowWindow(windowHandle,show);UpdateWindow(windowHandle);
   audioThread=std::thread(audioWorker);
