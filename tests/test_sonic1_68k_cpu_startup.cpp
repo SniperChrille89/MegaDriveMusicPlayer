@@ -15,16 +15,20 @@ int main(){
     std::cerr << "[68K-TEST] Synthetic ROM prepared" << std::endl;
     mda::SoundBus bus;
     std::cerr << "[68K-TEST] SoundBus constructed; constructing Musashi" << std::endl;
-    mda::M68KDriver cpu(bus);
-    std::cerr << "[68K-TEST] Musashi constructed; loading ROM and resetting" << std::endl;
-    cpu.load(rom.data(),rom.size());
-    std::cerr << "[68K-TEST] Musashi reset complete; PC=" << std::hex << cpu.pc() << std::dec << std::endl;
-    if(cpu.pc()!=0x200){std::cerr<<"Wrong reset PC\n";return 1;}
-    std::cerr << "[68K-TEST] Entering RTS trampoline" << std::endl;
-    if(!cpu.callSubroutine(0x200,50000)){
-        std::cerr<<"Synthetic 68000 RTS did not return\n";return 2;
+    // A Stop -> Play cycle must destroy the previous 68000 driver before
+    // constructing its successor.  Direct in-session song changes are tested
+    // separately by the ROM stream tests.
+    for(int pass=0; pass<2; ++pass){
+      mda::M68KDriver cpu(bus);
+      std::cerr << "[68K-TEST] Musashi instance " << pass+1 << " constructed; loading ROM and resetting" << std::endl;
+      cpu.load(rom.data(),rom.size());
+      std::cerr << "[68K-TEST] Musashi reset complete; PC=" << std::hex << cpu.pc() << std::dec << std::endl;
+      if(cpu.pc()!=0x200){std::cerr<<"Wrong reset PC\n";return 1;}
+      if(!cpu.callSubroutine(0x200,50000)){
+          std::cerr<<"Synthetic 68000 RTS did not return\n";return 2;
+      }
     }
-    std::cout<<"Musashi init, ROM reset vectors, RTS trampoline OK\n";
+    std::cout<<"Musashi init, ROM reset vectors, RTS, and sequential instance recreation OK\n";
     return 0;
     } catch (const std::exception& e) {
         std::cerr << "[68K-TEST] C++ exception: " << e.what() << std::endl;

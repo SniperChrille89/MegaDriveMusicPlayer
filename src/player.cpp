@@ -699,6 +699,17 @@ static void audioWorker(){
     if(romFadeComplete && engine.position()>=romFadeEnd){
       engine.stop();loaded=false;activeRomStream=false;
       romFadePending=false;romFadeComplete=false;romFadeUiActive=false;++streamEpoch;
+      // Stop ends the live ROM session. Previously romStream kept the old
+      // Sonic 1 M68KDriver alive, so the next Play tried to create a second
+      // Musashi instance and failed. Keep the stream alive during an ordinary
+      // song-to-song transition, but release it after the Stop fade ends.
+      // An async extension owns a shared_ptr: join it before clearing ours.
+      if(extending){
+        extendJob.wait();
+        try {(void)extendJob.get();}catch(...){}
+        extending=false;
+      }
+      romStream.reset();
     }
 #endif
     if(pending>=0 && (!loaded || engine.isFinished())){
@@ -715,6 +726,18 @@ static void audioWorker(){
               auto id=song.musicId;auto hz=romJobRegion;
               sonic2Session=mda::inspectRom(*rom).family==mda::SonicRomFamily::Sonic2;
               sonic2SilenceSamples=0;lastSonic2DiagTime=0;sonic2StartTime=GetTickCount64();sonic2ActiveRegion=hz;sonic2TempoTimeout=0;sonic2CurrentTempo=0;sonic2PalFlag=0;sonic2GeneratedFrames=0;sonic2PendingBefore=0;sonic2PendingAfter=0;sonic2AudioPositionSamples=0;sonic2UptimeMilliseconds=0;
+              // Ensure a previous Stop/finished session no longer owns the
+              // singleton Musashi core before constructing the next session.
+              // Do not touch active streams: direct song changes must keep
+              // using the same original driver and synthesizer state.
+              if(!activeRomStream && romStream){
+                if(extending){
+                  extendJob.wait();
+                  try {(void)extendJob.get();}catch(...){}
+                  extending=false;
+                }
+                romStream.reset();
+              }
               // A fresh persistent CPU is created for each song, and reused
               // by the asynchronous extension tasks.
               try {
