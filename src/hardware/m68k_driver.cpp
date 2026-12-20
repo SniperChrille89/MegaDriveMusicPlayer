@@ -44,17 +44,44 @@ static void sonic1Stage(const char* stage) noexcept {
 // Only the plain C calls are protected: no C++ object unwinding inside SEH.
 // This converts an access violation in the experimental CPU core to a normal
 // error, without pretending that an invalid CPU context is usable afterwards.
+// Windows SEH gives us the faulting instruction pointer and the inaccessible
+// address.  This is more useful than labelling every exception "init crash".
+// This filter is called before the protected stack is unwound.
+static int logMusashiException(EXCEPTION_POINTERS* ex, const char* stage) noexcept {
+    if(ex && ex->ExceptionRecord) {
+        const EXCEPTION_RECORD* e=ex->ExceptionRecord;
+        if(FILE* f=std::fopen("Sonic1_68000_startup.log","a")) {
+            std::fprintf(f,"SEH stage=%s code=0x%08lX instruction=%p flags=0x%08lX\n",
+                stage,static_cast<unsigned long>(e->ExceptionCode),e->ExceptionAddress,
+                static_cast<unsigned long>(e->ExceptionFlags));
+            if(e->ExceptionCode==EXCEPTION_ACCESS_VIOLATION && e->NumberParameters>=2)
+                std::fprintf(f,"SEH access=%s address=%p\n",
+                    e->ExceptionInformation[0]==0 ? "read" :
+                    e->ExceptionInformation[0]==1 ? "write" : "execute",
+                    reinterpret_cast<const void*>(e->ExceptionInformation[1]));
+            std::fflush(f);std::fclose(f);
+        }
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
 static bool guardedInit() noexcept {
-    __try {m68k_init();m68k_set_cpu_type(M68K_CPU_TYPE_68000);return true;}
-    __except(EXCEPTION_EXECUTE_HANDLER){sonic1Stage("SEH: Musashi init access violation");return false;}
+    sonic1Stage("Musashi m68k_init(): entering opcode table initialization");
+    __try {m68k_init();}
+    __except(logMusashiException(GetExceptionInformation(),"m68k_init")) {return false;}
+    sonic1Stage("Musashi m68k_init(): completed");
+    sonic1Stage("Musashi m68k_set_cpu_type(): entering");
+    __try {m68k_set_cpu_type(M68K_CPU_TYPE_68000);}
+    __except(logMusashiException(GetExceptionInformation(),"m68k_set_cpu_type")) {return false;}
+    sonic1Stage("Musashi m68k_set_cpu_type(): completed");
+    return true;
 }
 static bool guardedReset() noexcept {
     __try {m68k_pulse_reset();return true;}
-    __except(EXCEPTION_EXECUTE_HANDLER){sonic1Stage("SEH: Musashi reset access violation");return false;}
+    __except(logMusashiException(GetExceptionInformation(),"m68k_pulse_reset")){return false;}
 }
 static bool guardedExecute(int cycles, int* ran) noexcept {
     __try {*ran=m68k_execute(cycles);return true;}
-    __except(EXCEPTION_EXECUTE_HANDLER){sonic1Stage("SEH: Musashi execution access violation");return false;}
+    __except(logMusashiException(GetExceptionInformation(),"m68k_execute")){return false;}
 }
 #else
 static bool guardedInit() {m68k_init();m68k_set_cpu_type(M68K_CPU_TYPE_68000);return true;}
