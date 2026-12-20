@@ -154,6 +154,15 @@ if(MDA_ENABLE_M68K)
     # The instruction hook must be compiled into Musashi itself, not just
     # registered in the C++ wrapper, or the trampoline return is never caught.
     target_compile_definitions(mda_m68k PRIVATE M68K_INSTRUCTION_HOOK=1)
+    # v0.73: Native RelWithDebInfo /Od smoke test successfully initialized
+    # Musashi, while the otherwise identical Release /O2 direct-init test
+    # faults inside m68k_init(). Keep the app optimized, but compile only
+    # the 68000 integration/static library without MSVC optimization until
+    # the underlying optimization-sensitive defect has been isolated.
+    # /Od is appended after MSVC's configuration /O2, so it takes precedence.
+    if(MSVC)
+        target_compile_options(mda_m68k PRIVATE "$<$<CONFIG:Release>:/Od>")
+    endif()
     target_link_libraries(mda_m68k PUBLIC mda_sonic1_68k_map)
     # C-only smoke test of upstream m68k_init, before our Sonic 1 wrapper is
     # constructed.  If this test fails too, the problem lies in the Musashi
