@@ -97,7 +97,19 @@ struct Sonic3KStream::Impl {
         bus.loadRom(rom.data(),rom.size());
         cpu.runCycles(500000);
         bus.z80Write(sonic2?0x1b88:0x1c0a,id);
-        bus.z80Write(sonic2?0x1b97:0x1c02,hz==50?1:0);
+        if(sonic2){
+            // Sonic 2 enables PAL double music updates only when BOTH the
+            // RAM IsPalFlag ($1B97) and the Z80 program byte ($0007) are set.
+            // The stock driver image has $0007=0, so setting IsPalFlag alone
+            // silently disabled PAL compensation and music ran ~5/6 speed.
+            // Seed the PAL update countdown at $12FE to avoid the zero -> 255
+            // underflow delaying the first compensated frame.
+            bus.z80Write(0x0007,hz==50?1:0);
+            bus.z80Write(0x12fe,5);
+            bus.z80Write(0x1b97,hz==50?1:0);
+        }else{
+            bus.z80Write(0x1c02,hz==50?1:0);
+        }
     }
     uint64_t sampleAt(uint64_t cycles) const {
         return (cycles*44100ULL+clock/2)/clock;
@@ -125,7 +137,15 @@ struct Sonic3KStream::Impl {
                 hz=newRegion;
                 regionAnchorFrame=completedFrames;
                 regionAnchorCycle=cpu.cycles();
-                bus.z80Write(sonic2?0x1b97:0x1c02,hz==50?1:0);
+                if(sonic2){
+                    // Change the driver compensation at the frame boundary,
+                    // without resetting its song, envelope, chip or fade state.
+                    bus.z80Write(0x0007,hz==50?1:0);
+                    bus.z80Write(0x1b97,hz==50?1:0);
+                    if(hz==50)bus.z80Write(0x12fe,5);
+                }else{
+                    bus.z80Write(0x1c02,hz==50?1:0);
+                }
             }
             bool switchedOnThisFrame=false;
             // Write to the actual 68K->Z80 music command mailbox.
