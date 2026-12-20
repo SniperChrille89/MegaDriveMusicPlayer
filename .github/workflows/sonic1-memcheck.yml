@@ -1,0 +1,47 @@
+name: Sonic 1 Musashi memory fault (ASan)
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'CMakeLists.txt'
+      - 'src/hardware/m68k_driver.*'
+      - 'tests/test_musashi_core_direct.c'
+      - '.github/workflows/sonic1-memcheck.yml'
+jobs:
+  musashi-asan:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure ASan for the entire CPU dependency chain
+        shell: pwsh
+        run: >-
+          cmake -S . -B build-asan -A x64
+          -DMDA_ENABLE_M68K=ON -DMDA_ENABLE_Z80=OFF -DBUILD_TESTING=ON
+          '-DCMAKE_C_FLAGS_RELEASE=/Od /Zi /DNDEBUG /fsanitize=address'
+          '-DCMAKE_CXX_FLAGS_RELEASE=/Od /Zi /DNDEBUG /fsanitize=address'
+          '-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG:FULL /INCREMENTAL:NO'
+      - name: Build isolated Musashi smoke test with symbols
+        run: cmake --build build-asan --config Release --target mda_test_musashi_core_direct --parallel
+      - name: Run CPU init (capture first invalid memory access)
+        id: asan
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:ASAN_OPTIONS = 'symbolize=1:abort_on_error=1:detect_leaks=0:log_path=musashi_asan'
+          & .\build-asan\Release\mda_test_musashi_core_direct.exe 2>&1 | Tee-Object -FilePath musashi_asan_console.txt
+          exit $LASTEXITCODE
+      - name: Upload ASan report and PDBs even on a crash
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sonic1-Musashi-ASan-Trace
+          if-no-files-found: warn
+          path: |
+            musashi_asan_console.txt
+            musashi_asan.*
+            build-asan/Release/*.pdb
+            build-asan/Release/mda_test_musashi_core_direct.exe
+      - name: Fail job if memory test crashed
+        if: steps.asan.outcome == 'failure'
+        shell: pwsh
+        run: exit 1
