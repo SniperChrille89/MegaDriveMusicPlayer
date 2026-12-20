@@ -188,3 +188,35 @@ SonicDriverImage findSonic2Z80Bootstrap(const std::vector<uint8_t>& rom) {
  return result;
 }
 }
+
+// Sonic 1 stores its Z80 DAC-only program as a Kosinski stream and boots it
+// with LEA DACDriver,A0; LEA $A00000,A1; BSR KosDec. Unlike the 68000 SMPS,
+// this code must run continuously to write original ROM PCM to YM2612 $2A.
+namespace mda {
+SonicDriverImage findSonic1DacZ80Bootstrap(const std::vector<uint8_t>& rom) {
+    SonicDriverImage out;
+    uint32_t source=0;
+    if (!findCopy(rom,0x0000,source)) {
+        out.message="Sonic 1 DAC loader source pointer not found";return out;
+    }
+    auto decompressed=decompressKosinski(rom,source,0x1ffc);
+    if (!decompressed.ok || decompressed.output.size()<0x200 ||
+        decompressed.output.size()>0x1ffc) {
+        out.message="Invalid Sonic 1 compressed Z80 DAC driver: "+decompressed.error;
+        return out;
+    }
+    const auto& b=decompressed.output;
+    // Stock Sonic 1: DI, DI, DI, LD SP,$1FFC, LD HL,$4000.
+    if (b[0]!=0xf3 || b[1]!=0xf3 || b[2]!=0xf3 ||
+        b[3]!=0x31 || b[4]!=0xfc || b[5]!=0x1f ||
+        b[6]!=0xdd || b[7]!=0x21 || b[8]!=0 || b[9]!=0x40) {
+        out.message="Sonic 1 DAC program reset signature not recognized";
+        return out;
+    }
+    out.initialRam.assign(8192,0);
+    std::copy(b.begin(),b.end(),out.initialRam.begin());
+    out.found=true;out.romOffset=source;
+    out.message="Original compressed Sonic 1 Z80 DAC driver decoded from cartridge ROM";
+    return out;
+}
+}

@@ -4,7 +4,7 @@ Z80Driver::Z80Driver(SoundBus& bus):bus_(bus){ reset(); }
 uint8_t Z80Driver::read(void* ctx,uint16_t a){return static_cast<Z80Driver*>(ctx)->bus_.z80Read(a);}
 void Z80Driver::write(void* ctx,uint16_t a,uint8_t v){
     auto* self=static_cast<Z80Driver*>(ctx);
-    self->bus_.setCycle(self->core_.cyc);
+    self->bus_.setCycle(self->cycleMapper_ ? self->cycleMapper_(self->core_.cyc) : self->core_.cyc);
     self->bus_.z80Write(a,v);
 }
 uint8_t Z80Driver::in(z80*,uint8_t){return 0xff;}

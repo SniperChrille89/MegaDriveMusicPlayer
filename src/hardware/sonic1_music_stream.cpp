@@ -2,6 +2,8 @@
 #include "m68k_driver.h"
 #include "sonic1_sound_entry.h"
 #include "audio_bus.h"
+#include "sonic_driver_image.h"
+#include "z80_driver.h"
 #include <algorithm>
 #include <atomic>
 #include <stdexcept>
@@ -13,6 +15,12 @@ namespace mda {
 struct Sonic1MusicStream::Impl {
     SoundBus bus;
     M68KDriver cpu;
+    Z80Driver dacZ80;
+    bool originalDac=false;
+    uint64_t dacClock=3579545u;
+    uint64_t dacFrameRemainder=0;
+    uint64_t dacFrameBase=0;
+    uint64_t dacCpuBase=0;
     uint32_t update=0;
     uint32_t clock=7670454;
     int hz=60;
@@ -32,7 +40,7 @@ struct Sonic1MusicStream::Impl {
     unsigned fadeElapsed=0;
     unsigned fadeFrames=0;
 
-    Impl(const std::vector<uint8_t>& rom,uint8_t id,int region):cpu(bus) {
+    Impl(const std::vector<uint8_t>& rom,uint8_t id,int region):cpu(bus),dacZ80(bus) {
         if(region!=50 && region!=60)throw std::invalid_argument("Sonic 1 requires 50 or 60 Hz");
         const auto entry=locateSonic1SoundEntry(rom);
         if(!entry.found)throw std::runtime_error("Unsupported Sonic 1 ROM sound routine: "+entry.explanation);
@@ -41,6 +49,23 @@ struct Sonic1MusicStream::Impl {
         clock=hz==50?7600489u:7670454u;
         bus.loadRom(rom.data(),rom.size());
         cpu.load(rom.data(),rom.size());
+        const auto dacImage=findSonic1DacZ80Bootstrap(rom);
+        if(dacImage.found){
+            // Same ROM and SoundBus as the 68000: Z80 DAC requests written to
+            // $A01FFF are consumed by the real original Z80 machine code.
+            dacZ80.load(dacImage.initialRam.data(),dacImage.initialRam.size());
+            bus.emulateYmStatusReads(true);
+            dacClock=hz==50?3546895u:3579545u;
+            dacZ80.setSoundCycleMapper([this](uint64_t t)->uint64_t {
+                return dacFrameBase + (t>=dacCpuBase ?
+                   ((t-dacCpuBase)*uint64_t(clock))/dacClock : 0u);
+            });
+            // Boot the driver through its DI/LD SP/bank-load sequence before
+            // the first 68000 UpdateMusic request. No synthetic DAC audio.
+            dacZ80.runCycles(1024);
+            bus.clearTrace();
+            originalDac=true;
+        }
         cpu.queueSound(id);
     }
     static void put32(std::vector<uint8_t>& v,size_t at,uint32_t x){
@@ -66,7 +91,11 @@ struct Sonic1MusicStream::Impl {
         uint64_t at=samples;
         for(unsigned f=0;f<count;f++){
             const int r=targetHz.exchange(0);
-            if((r==50 || r==60) && r!=hz){hz=r;fractionalFrameCycles=0;}
+            if((r==50 || r==60) && r!=hz){
+                hz=r; // preserve the VGM timeline clock across a region switch
+                dacClock=hz==50?3546895u:3579545u;
+                fractionalFrameCycles=0;dacFrameRemainder=0;
+            }
             const int seconds=fadeSeconds.exchange(0);
             if(seconds>0){
                 // The original SMPS fade command is performed by the 68000
@@ -83,13 +112,24 @@ struct Sonic1MusicStream::Impl {
                     fadeActive=false;fadeFinished=false;
                 }
             }
-            // Between VBlanks the real Sonic 1 Z80 DAC processor can clear
-            // its busy flag. Until a timed Z80 DAC engine is integrated,
-            // emulate only this acknowledgement (not the PCM itself).
-            if(frames>0)cpu.acknowledgeDacBetweenFrames();
-            // SoundBus timestamps are in synthetic 68000 cycles. The sound
-            // driver is called once per VBlank, not at arbitrary host ticks.
-            bus.setCycle(cycleTimeline);
+            // Start the sound co-processor's frame at the same emulated time
+            // as 68000 VBlank. Real hardware runs both CPUs simultaneously.
+            // If the original DAC writer happens to hold its brief busy flag
+            // at this boundary, step the real Z80 until it releases the flag
+            // before running 68000 UpdateMusic. Without this handoff, the
+            // single-threaded emulator could block on a busy flag forever.
+            if(originalDac){
+                dacFrameBase=cycleTimeline;
+                dacCpuBase=dacZ80.cycles();
+                unsigned spins=0;
+                while((bus.z80RamRead(0x1ffd)&0x80) && spins++<1000)
+                    dacZ80.runCycles(8);
+            }else if(frames>0){
+                cpu.acknowledgeDacBetweenFrames();
+            }
+            // The SMPS writes occur just after a completed Z80 handshake.
+            bus.setCycle(cycleTimeline + (originalDac ?
+                (dacZ80.cycles()-dacCpuBase)*uint64_t(clock)/dacClock : 0u));
             if(!cpu.callSubroutine(update,300000)){
                 std::ostringstream error;
                 error<<"Sonic 1 original UpdateMusic failed to return at frame "<<frames
@@ -98,6 +138,15 @@ struct Sonic1MusicStream::Impl {
                      <<std::dec<<")";
                 out.error=error.str();
                 return out;
+            }
+            if(originalDac){
+                // The Z80 does not use VBlank interrupts for Sonic 1 DAC.
+                // Run continuously at the console Z80 clock for one frame.
+                dacFrameRemainder+=dacClock;
+                const uint64_t frameCycles=dacFrameRemainder/unsigned(hz);
+                dacFrameRemainder%=unsigned(hz);
+                const uint64_t consumed=dacZ80.cycles()-dacCpuBase;
+                if(frameCycles>consumed)dacZ80.runCycles(frameCycles-consumed);
             }
             ++frames;
             ++events;

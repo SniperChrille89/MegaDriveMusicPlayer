@@ -106,6 +106,7 @@ static std::wstring safeExportFolder(std::wstring name){
     return name.empty()?L"Sonic 3K Track":name;
 }
 static LRESULT CALLBACK exportDialogProc(HWND,UINT,WPARAM,LPARAM);
+static bool resetAudioForSourceChange();
 static int exportTrackSelection(){
     // The list selection can be cleared by keyboard navigation or during playback.
     // Export the explicitly selected song if possible; otherwise use the playing song.
@@ -222,6 +223,16 @@ static LRESULT CALLBACK exportDialogProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
             opt.rom=*rom;opt.musicId=romTracks[idx].command;
             opt.region=selectedRegion.load();opt.durationSeconds=unsigned(m*60+ss);
             opt.fadeOutSeconds=fade;
+            // Musashi uses one global 68000 context. The export session must
+            // never coexist with a live Sonic 1 session on the audio thread.
+            // Leave selected ROM/catalog intact, releasing only playback.
+            const bool sonic1Export=(openedCatalog.family==mda::SonicRomFamily::Sonic1);
+            if(sonic1Export && !resetAudioForSourceChange()){
+                exportBusy=false;
+                MessageBoxW(hwnd,L"Could not release active Sonic 1 playback for offline export.",
+                            L"Export",MB_OK|MB_ICONWARNING);
+                return 0;
+            }
             std::wstring title=safeExportFolder(widenAscii(romTracks[idx].label));
             opt.destination=std::filesystem::path(appDirectory())/title;
             for(int i=0;i<4;i++)opt.gains[i]=volumePercent[i].load();
@@ -313,7 +324,7 @@ static bool readFile(const std::wstring& filename,std::vector<uint8_t>& bytes){
   if(!tmp.empty())DeleteFileW(tmp.c_str());return !bytes.empty();
 }
 static void showStatus(const std::wstring& str){SetWindowTextW(statusHandle,str.c_str());}
-static void requestSong(int i){ if(i>=0 && !(romListMode && romScanOnly)){requested=i;pauseRequested=false;PostMessageW(windowHandle,WM_STATUS,0,0);} }
+static void requestSong(int i){ if(exportBusy.load())return; if(i>=0 && !(romListMode && romScanOnly)){requested=i;pauseRequested=false;PostMessageW(windowHandle,WM_STATUS,0,0);} }
 // Only the audio worker owns waveOut, the active Z80 session and the synthesizer.
 // A source replacement is therefore acknowledged by that worker before the UI
 // changes its shared ROM, song array and catalog. The normal Stop fade remains
@@ -1007,6 +1018,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         PostMessageW(windowHandle,WM_STATUS,1,0);
       }
       if(id==CTRL_PLAY){
+        if(exportBusy.load())return 0;
         if(romListMode && romScanOnly){showRomPending();return 0;}
         if(romListMode){
 #ifdef MDA_ROM_AUDIO_ENABLED

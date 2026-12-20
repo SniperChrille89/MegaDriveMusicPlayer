@@ -1,5 +1,6 @@
 #include "stem_export.h"
 #include "rom_audio.h"
+#include "rom_engine_selector.h"
 #include "stem_fade_schedule.h"
 #include "../engine.h"
 #include <array>
@@ -46,7 +47,7 @@ StemExportResult exportSonic3KStems(const StemExportSettings& opt,
             if(!files[i]) throw std::runtime_error("Failed to create WAV file");
             wavHeader(files[i],total);
         }
-        Sonic3KStream session(opt.rom,opt.musicId,opt.region);
+        auto session=createRomMusicStream(opt.rom,opt.musicId,opt.region);
         MegaDriveEngine engine;
         engine.setVolumes(opt.gains[0],opt.gains[1],opt.gains[2],opt.gains[3]);
         engine.setRegion(opt.region);
@@ -65,13 +66,13 @@ StemExportResult exportSonic3KStems(const StemExportSettings& opt,
             // Advance in blocks no longer than five video frames, splitting
             // precisely at the fade boundary.  Never restart the driver.
             if(schedule.enabled() && !fadeSent && generatedVideoFrames>=schedule.onsetFrame){
-                session.beginFade(opt.fadeOutSeconds); // native Sonic 3K $E1
+                session->beginFade(opt.fadeOutSeconds); // original music-driver fade
                 fadeSent=true;
             }
             unsigned nextFrames=5;
             if(schedule.enabled() && !fadeSent && generatedVideoFrames<schedule.onsetFrame)
                 nextFrames=std::min(nextFrames,schedule.onsetFrame-generatedVideoFrames);
-            auto chunk=session.advanceFrames(nextFrames);
+            auto chunk=session->advanceFrames(nextFrames);
             generatedVideoFrames+=nextFrames;
             if(!chunk.error.empty()) throw std::runtime_error(chunk.error);
             if(chunk.totalSamples<=engine.position() && !first)
@@ -85,7 +86,7 @@ StemExportResult exportSonic3KStems(const StemExportSettings& opt,
                 engine.enableRomStream();
                 first=false;
             }else if(!engine.appendRomCommands(chunk.vgm,chunk.totalSamples)){
-                throw std::runtime_error("Failed to append original Z80 stream");
+                throw std::runtime_error("Failed to append original ROM stream");
             }
             while(result.frames<total && engine.position()<chunk.totalSamples){
                 const unsigned n=static_cast<unsigned>(std::min<uint64_t>(
