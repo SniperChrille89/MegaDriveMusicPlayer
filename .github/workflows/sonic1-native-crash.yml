@@ -1,0 +1,43 @@
+name: Sonic 1 Musashi native crash capture
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'CMakeLists.txt'
+      - 'tests/test_musashi_core_direct.c'
+      - '.github/workflows/sonic1-native-crash.yml'
+jobs:
+  musashi-native:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure native CPU smoke test (not ASan)
+        run: cmake -S . -B build-native -A x64 -DMDA_ENABLE_M68K=ON -DMDA_ENABLE_Z80=OFF -DBUILD_TESTING=ON -DCMAKE_C_FLAGS_RELWITHDEBINFO="/Od /Zi /DNDEBUG" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="/Od /Zi /DNDEBUG"
+      - name: Build native CPU smoke test
+        run: cmake --build build-native --config RelWithDebInfo --target mda_test_musashi_core_direct --parallel
+      - name: Run smoke test and preserve output
+        id: smoke
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & .\build-native\RelWithDebInfo\mda_test_musashi_core_direct.exe *> musashi_native_console.txt
+          $code = $LASTEXITCODE
+          Get-Content musashi_native_console.txt
+          Write-Host "CPU test exit code: $code"
+          if ($code -ne 0) { exit 1 }
+      - name: Upload source-resolved crash dump and symbols
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sonic1-Musashi-Native-Crash
+          if-no-files-found: warn
+          path: |
+            musashi_native_console.txt
+            musashi_windows_crash.txt
+            musashi_windows_crash.dmp
+            build-native/RelWithDebInfo/*.pdb
+      - name: Fail if CPU init failed
+        if: steps.smoke.outcome == 'failure'
+        shell: pwsh
+        run: exit 1
