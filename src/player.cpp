@@ -646,7 +646,11 @@ static void audioWorker(){
       }
     }
     if(romJobRunning && romJob.wait_for(std::chrono::milliseconds(0))==std::future_status::ready){
-      auto result=romJob.get();romJobRunning=false;
+      mda::RomAudioResult result;
+      try {result=romJob.get();}
+      catch(const std::exception& e){result.error=e.what();}
+      catch(...){result.error="ROM startup failed unexpectedly";}
+      romJobRunning=false;
       // Discard a stale result when a different song/mode was requested.
       if(romJobIndex==pending && romModeActive.load() && !result.vgm.empty()){
         std::string error;
@@ -702,7 +706,10 @@ static void audioWorker(){
                     romStream=std::make_shared<mda::Sonic3KStream>(*rom,id,hz);
                 auto session=romStream;
                 romJob=std::async(std::launch::async,[session, frames=(sonic2Session?Sonic2InitialFrames:InitialFrames)]{
-                    auto chunk=session->advanceFrames(frames);
+                    mda::RomAudioChunk chunk;
+                    try {chunk=session->advanceFrames(frames);}
+                    catch(const std::exception& e){chunk.error=e.what();}
+                    catch(...){chunk.error="Sonic ROM audio worker failed";}
                     mda::RomAudioResult out;
                     out.vgm=std::move(chunk.vgm);out.error=std::move(chunk.error);
                     out.totalSamples=chunk.totalSamples;

@@ -41,6 +41,10 @@ int main(){
  assert(m.read8(0xfff009)==0);
  m.initializeSoundDriverIdle();
  assert(m.read8(0xfff009)==0x80);
+ // The stock Sonic 1 UpdateMusic entry checks BTST #7,$A01FFD.
+ // Without that handshake, it loops before issuing any sound writes.
+ assert((m.read8(0xa01ffd)&0x80)==0x80);
+ assert((sound.z80Read(0x1ffd)&0x80)==0x80);
  assert(m.read8(0xeff009)==0x80);
  m.write8(0xfff00a,0x81);
  assert(m.read16(0xfff009)==0x8081);

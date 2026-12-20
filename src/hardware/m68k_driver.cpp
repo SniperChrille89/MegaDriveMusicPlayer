@@ -2,6 +2,12 @@
 #include "m68k.h"
 #include <stdexcept>
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#if defined(_WIN32) && defined(_MSC_VER)
+#include <windows.h>
+#endif
 
 // Musashi's C global bus callbacks: one 68k instance is supported at a time.
 static mda::M68KDriver* active68k=nullptr;
@@ -24,28 +30,68 @@ void m68k_write_memory_8(unsigned int a,unsigned int v) {if(active68k)active68k-
 void m68k_write_memory_16(unsigned int a,unsigned int v) {if(active68k)active68k->write16(a,uint16_t(v));}
 void m68k_write_memory_32(unsigned int a,unsigned int v) {m68k_write_memory_16(a,v>>16);m68k_write_memory_16(a+2,v);}
 }
+// Optional, synchronous stage log for reproducing failures on Windows. The
+// ROM itself is never written to disk and the trace is opt-in.
+static void sonic1Stage(const char* stage) noexcept {
+    const char* enable=std::getenv("MDA_SONIC1_TRACE");
+    if(!enable || std::strcmp(enable,"1")!=0)return;
+    if(FILE* f=std::fopen("Sonic1_68000_startup.log","a")){
+        std::fprintf(f,"%s\n",stage);std::fflush(f);std::fclose(f);
+    }
+}
+
+#if defined(_WIN32) && defined(_MSC_VER)
+// Only the plain C calls are protected: no C++ object unwinding inside SEH.
+// This converts an access violation in the experimental CPU core to a normal
+// error, without pretending that an invalid CPU context is usable afterwards.
+static bool guardedInit() noexcept {
+    __try {m68k_init();m68k_set_cpu_type(M68K_CPU_TYPE_68000);return true;}
+    __except(EXCEPTION_EXECUTE_HANDLER){sonic1Stage("SEH: Musashi init access violation");return false;}
+}
+static bool guardedReset() noexcept {
+    __try {m68k_pulse_reset();return true;}
+    __except(EXCEPTION_EXECUTE_HANDLER){sonic1Stage("SEH: Musashi reset access violation");return false;}
+}
+static bool guardedExecute(int cycles, int* ran) noexcept {
+    __try {*ran=m68k_execute(cycles);return true;}
+    __except(EXCEPTION_EXECUTE_HANDLER){sonic1Stage("SEH: Musashi execution access violation");return false;}
+}
+#else
+static bool guardedInit() {m68k_init();m68k_set_cpu_type(M68K_CPU_TYPE_68000);return true;}
+static bool guardedReset() {m68k_pulse_reset();return true;}
+static bool guardedExecute(int cycles,int* ran) {*ran=m68k_execute(cycles);return true;}
+#endif
+
 namespace mda {
 M68KDriver::M68KDriver(SoundBus& bus):bus_(bus),memory_(bus) {
     if(active68k && active68k!=this) throw std::runtime_error("Only one Musashi 68000 instance supported");
     active68k=this;
-    m68k_init();m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+    sonic1Stage("Musashi init: entering");
+    if(!guardedInit()) {active68k=nullptr;throw std::runtime_error("Sonic 1 Musashi initialization crashed; see Sonic1_68000_startup.log");}
+    sonic1Stage("Musashi init: completed");
     m68k_set_instr_hook_callback(sonic1InstructionHook);
+    sonic1Stage("Musashi instruction hook: registered");
 }
 M68KDriver::~M68KDriver(){
     if(active68k==this){active68k=nullptr;returnSentinel=0;subroutineReturned=false;}
 }
 void M68KDriver::load(const uint8_t* data,size_t count) {
+    sonic1Stage("Sonic1 ROM load: entering");
     memory_.setRom(data,count);reset();
+    sonic1Stage("Sonic1 ROM load: completed");
 }
 void M68KDriver::reset() {
     memory_.reset();
     memory_.initializeSoundDriverIdle();
     cycles_=0;
-    m68k_pulse_reset();
+    sonic1Stage("Musashi CPU reset: entering");
+    if(!guardedReset())throw std::runtime_error("Sonic 1 Musashi CPU reset crashed; see Sonic1_68000_startup.log");
+    sonic1Stage("Musashi CPU reset: completed");
 }
 int M68KDriver::runCycles(int count) {
     if(count<=0)return 0;
-    const int ran=m68k_execute(count);
+    int ran=0;
+    if(!guardedExecute(count,&ran))throw std::runtime_error("Sonic 1 Musashi execution crashed; see Sonic1_68000_startup.log");
     if(ran>0)cycles_+=uint64_t(ran);
     return ran;
 }
@@ -75,7 +121,10 @@ bool M68KDriver::callSubroutine(uint32_t entry,uint32_t cycleBudget) {
     // instruction hook catches the RTS return without executing RAM contents.
     returnSentinel=returned;
     subroutineReturned=false;
-    runCycles(int(cycleBudget));
+    sonic1Stage("Musashi UpdateMusic: entering");
+    try {runCycles(int(cycleBudget));}
+    catch (...) {returnSentinel=0;subroutineReturned=false;throw;}
+    sonic1Stage("Musashi UpdateMusic: returned from execute");
     const bool ok=subroutineReturned || pc()==returned;
     returnSentinel=0;
     subroutineReturned=false;
