@@ -1,3 +1,5 @@
+# Sonic Soundtracker Desktop v0.79 – Sonic 1 YM2612 status fix
+
 # v0.17 ROM catalog milestone
 
 See [README_v017.md](README_v017.md) for scope, tests and limitations.

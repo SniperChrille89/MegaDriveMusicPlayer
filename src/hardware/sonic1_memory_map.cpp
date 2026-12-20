@@ -9,6 +9,12 @@ void Sonic1MemoryMap::reset(){
  mainRam_.fill(0);z80BusRequested_=false;z80ResetAsserted_=false;
 }
 void Sonic1MemoryMap::initializeSoundDriverIdle(){
+ // Sonic 1's original 68000 FM writer polls YM2612 status bit 7
+ // before it writes either FM port. YM register/address latches are NOT
+ // readable status: reporting the last written register byte (often >=$80)
+ // as the busy flag traps the SMPS driver in its polling loop.
+ // This is a Sonic-1-specific SoundBus; no shared Z80-engine behavior changes.
+ bus_.emulateYmStatusReads(true);
  // Sonic 1 SMPS RAM offset 9: v_sound_id.  The 68000 sound queue
  // checks this against $80 before accepting a new track.
  mainRam_[0xf009]=0x80;

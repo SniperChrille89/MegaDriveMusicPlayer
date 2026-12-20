@@ -41,6 +41,20 @@ int main(){
  assert(m.read8(0xfff009)==0);
  m.initializeSoundDriverIdle();
  assert(m.read8(0xfff009)==0x80);
+ // The original Sonic 1 FM writer tests bit 7 of $A04000 after a
+ // register-address write. In an audio-only engine the busy flag must
+ // be ready (0), NOT the previous latched address ($B4, $A4, etc.).
+ m.write8(0xa04000,0xB4);
+ assert(m.read8(0xa04000)==0);
+ assert(m.read8(0xa04001)==0);
+ m.write8(0xa04002,0xA4);
+ assert(m.read8(0xa04002)==0);
+ // No real sound write may be lost by emulating a ready status read.
+ const size_t countAfterStatus=sound.trace().size();
+ m.write8(0xa04001,0xC0);
+ assert(sound.trace().size()==countAfterStatus+1);
+ assert(sound.trace().back().chip==mda::Chip::YM2612);
+ assert(sound.trace().back().port==1 && sound.trace().back().value==0xC0);
  // The stock Sonic 1 entry checks BTST #7,$A01FFD then BEQ.S into
  // .driverinput. The clear bit is required; set bit would retry forever.
  sound.z80Write(0x1ffd,0x80); // emulate DAC busy from earlier cycle
