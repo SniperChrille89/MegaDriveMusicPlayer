@@ -47,6 +47,19 @@ static std::atomic<bool> romModeActive{false};
 static std::atomic<uint64_t> sourceResetRequest{0}, sourceResetDone{0};
 static std::shared_ptr<const std::vector<uint8_t>> openedRom;
 static std::mutex romMutex;
+// The audio worker owns ROM execution, but Windows messages render on the UI
+// thread. Preserve the actual backend error instead of reporting "Z80" for Sonic 1.
+static std::mutex romAudioFailureMutex;
+static std::wstring romAudioFailure;
+static void recordRomAudioFailure(const std::string& reason) {
+    std::lock_guard<std::mutex> lock(romAudioFailureMutex);
+    romAudioFailure=std::wstring(reason.begin(),reason.end());
+}
+static std::wstring getRomAudioFailure() {
+    std::lock_guard<std::mutex> lock(romAudioFailureMutex);
+    return romAudioFailure;
+}
+
 static std::wstring romTitle;
 static std::array<HWND,4> sliderHandles{}, percentHandles{};
 static std::array<std::atomic<int>,4> volumePercent{{75,120,110,100}}; // PSG, FM, DAC, Master: user-tested defaults
@@ -410,6 +423,7 @@ static void openRom(){
     // catalog. A source change must not invoke the original musical fade.
     if(!resetAudioForSourceChange())return;
     requested=-1;
+    recordRomAudioFailure("");
     pauseRequested=false;
     romListMode=true;
     romScanOnly=scanOnly;
@@ -653,7 +667,10 @@ static void audioWorker(){
       catch(...){result.error="ROM startup failed unexpectedly";}
       romJobRunning=false;
       // Discard a stale result when a different song/mode was requested.
-      if(romJobIndex==pending && romModeActive.load() && !result.vgm.empty()){
+      if(romJobIndex==pending && romModeActive.load() && !result.error.empty()){
+        recordRomAudioFailure(result.error);
+        loaded=false;pending=-1;PostMessageW(windowHandle,WM_STATUS,5,0);
+      }else if(romJobIndex==pending && romModeActive.load() && !result.vgm.empty()){
         std::string error;
         if(engine.load(result.vgm,error)){
           engine.setRegion(romJobRegion);engine.setTimingProfile(0);
@@ -668,8 +685,10 @@ static void audioWorker(){
           playDuration=result.totalSamples;
           playLoopStart=UINT64_MAX;
           PostMessageW(windowHandle,WM_STATUS,4,0);
-        }else {loaded=false;pending=-1;PostMessageW(windowHandle,WM_STATUS,3,0);}
+        }else {recordRomAudioFailure("Audio decoder rejected ROM driver output: "+error);
+          loaded=false;pending=-1;PostMessageW(windowHandle,WM_STATUS,5,0);}
       }else if(romJobIndex==pending && romModeActive.load()){
+        recordRomAudioFailure("ROM engine returned no VGM events");
         loaded=false;pending=-1;PostMessageW(windowHandle,WM_STATUS,5,0);
       }
     }
@@ -713,7 +732,13 @@ static void audioWorker(){
                     out.totalSamples=chunk.totalSamples;
                     return out;
                 });
-              } catch(const std::exception&) {pending=-1;PostMessageW(windowHandle,WM_STATUS,5,0);continue;}
+              } catch(const std::exception& e) {
+                recordRomAudioFailure(e.what());
+                pending=-1;PostMessageW(windowHandle,WM_STATUS,5,0);continue;
+              } catch(...) {
+                recordRomAudioFailure("Unknown exception while constructing ROM engine");
+                pending=-1;PostMessageW(windowHandle,WM_STATUS,5,0);continue;
+              }
               romJobRunning=true;
               PostMessageW(windowHandle,WM_STATUS,6,0);
             }else {pending=-1;PostMessageW(windowHandle,WM_STATUS,5,0);}
@@ -986,8 +1011,20 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case WM_STATUS:{
       if(romListMode){
         if(romScanOnly)return 0;
-        if(w==6)showStatus(L"ROM: Starting persistent Z80 audio session...");
-        else if(w==5)showStatus(L"ROM: Z80 driver could not generate sound for this selection");
+        if(w==6)showStatus(openedCatalog.family==mda::SonicRomFamily::Sonic1
+          ? L"Sonic 1: Starting Motorola 68000 audio session..."
+          : L"ROM: Starting persistent Z80 audio session...");
+        else if(w==5){
+          const std::wstring engine=(openedCatalog.family==mda::SonicRomFamily::Sonic1)
+              ? L"Sonic 1 / 68000" : L"Original Z80";
+          const std::wstring reason=getRomAudioFailure();
+          const std::wstring message=engine+L": "+(reason.empty()?L"Audio initialization failed":reason);
+          showStatus(message);
+          // Long exceptions are clipped by the narrow status bar. Surface the
+          // complete 68000 failure on the UI thread, not from the audio worker.
+          if(openedCatalog.family==mda::SonicRomFamily::Sonic1)
+              MessageBoxW(windowHandle,message.c_str(),L"Sonic 1 engine",MB_OK|MB_ICONWARNING);
+        }
         else if(w==3)showStatus(L"ROM: Failed to initialize audio engine");
         else if(w==8 && openedCatalog.family==mda::SonicRomFamily::Sonic2){
           // Display raw measurements, no inferred speed multiplier.
@@ -1005,7 +1042,9 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         else if(w==4 || w==1){
           int i=current.load();
           if(i>=0 && i<(int)romTracks.size()){
-            showStatus(L"ROM playback: "+widenAscii(romTracks[i].label)+L" | "+(selectedRegion.load()==50?L"PAL":L"NTSC")+L" | continuous original Z80 driver");
+            showStatus(L"ROM playback: "+widenAscii(romTracks[i].label)+L" | "+(selectedRegion.load()==50?L"PAL":L"NTSC")+
+                (openedCatalog.family==mda::SonicRomFamily::Sonic1
+                    ? L" | Sonic 1 Motorola 68000" : L" | continuous original Z80 driver"));
             SendMessageW(listHandle,LB_SETCURSEL,i,0);
           }
         }
