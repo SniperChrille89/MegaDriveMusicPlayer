@@ -12,13 +12,15 @@ void Sonic1MemoryMap::initializeSoundDriverIdle(){
  // Sonic 1 SMPS RAM offset 9: v_sound_id.  The 68000 sound queue
  // checks this against $80 before accepting a new track.
  mainRam_[0xf009]=0x80;
- // Verified stock Sonic 1 ROM at $071B4C: its 68000 UpdateMusic
- // checks bit 7 of the Z80 handshake byte at $A01FFD. If zero, it
- // releases the bus and returns to a retry loop without advancing
- // any FM/PSG state. In our audio-only bootstrap the game has not
- // executed the Z80 loader, so mark the driver handshake as ready.
- // This is a minimal substitute for that loader, NOT full DAC playback.
- bus_.m68kWrite8(0xa01ffd,0x80);
+ // The original Sonic 1 UpdateMusic at $071B4C contains:
+ //   BTST #7,($A01FFD).L ; BEQ.S .driverinput
+ // If bit 7 is CLEAR, the original 68000 driver advances to SMPS.
+ // If bit 7 is SET, it releases Z80 and BRA.S UpdateMusic: an endless
+ // retry loop when the DAC status never changes. Prior builds seeded
+ // $80 here, erroneously forcing that loop at frame 0.
+ // The stubbed audio-only Z80 RAM must indicate 'ready' (bit 7 clear).
+ // The real Z80 DAC loader/PCM playback remains separate future work.
+ bus_.m68kWrite8(0xa01ffd,0x00);
 }
 uint8_t Sonic1MemoryMap::read8(uint32_t address) const {
  const uint32_t a=address&0xffffff;
