@@ -61,11 +61,13 @@ static std::atomic<uint64_t> sonic2PendingAfter{0};
 static std::atomic<uint64_t> sonic2AudioPositionSamples{0};
 static std::atomic<uint64_t> sonic2UptimeMilliseconds{0};
 static std::atomic<int> sonic2ActiveRegion{0};
+static std::atomic<int> sonic2TempoTimeout{0}, sonic2CurrentTempo{0}, sonic2PalFlag{0};
 static std::atomic<bool> combinedYamaha{false}, analogLowpass{false};
 static std::atomic<bool> monoPlayback{false}; // false = original stereo; true = L+R/2 in both outputs
 static std::atomic<int> analogStrength{45};
 static HWND lowpassSlider{}, lowpassLabel{};
 static std::atomic<int> selectedRegion{60}; // 60Hz default preserves earlier playback for NTSC rips
+static std::atomic<int> pendingRomRegion{0}; // UI->audio worker, never touch stream from UI
 static std::atomic<int> selectedTimingProfile{0}; // preserve VGM timestamps by default
 static std::atomic<int> currentFileRate{60};
 static std::atomic<bool> currentFileRateDeclared{false};
@@ -518,7 +520,7 @@ static void audioWorker(){
       // session; they retain a shared_ptr until their work completes.
       if(romJobRunning){romJob.wait();romJob.get();romJobRunning=false;}
       if(extending){extendJob.wait();extendJob.get();extending=false;}
-      romStream.reset();activeRomStream=false;sonic2Session=false;sonic2SilenceSamples=0;sonic2GeneratedFrames=0;sonic2PendingBefore=0;sonic2PendingAfter=0;sonic2AudioPositionSamples=0;sonic2UptimeMilliseconds=0;sonic2ActiveRegion=0;
+      romStream.reset();activeRomStream=false;sonic2Session=false;sonic2SilenceSamples=0;sonic2GeneratedFrames=0;sonic2PendingBefore=0;sonic2PendingAfter=0;sonic2AudioPositionSamples=0;sonic2UptimeMilliseconds=0;sonic2ActiveRegion=0;sonic2TempoTimeout=0;sonic2CurrentTempo=0;sonic2PalFlag=0;
       romFadePending=false;romFadeComplete=false;romFadeEnd=0;
       streamTotalSamples=0;++streamEpoch;
       romJobIndex=-1;
@@ -526,6 +528,13 @@ static void audioWorker(){
       sourceResetDone.store(resetTicket,std::memory_order_release);
       continue;
     }
+#ifdef MDA_ROM_AUDIO_ENABLED
+    // Only the audio worker accesses romStream. The render job will consume
+    // the queued command at its next original Z80 video-frame boundary.
+    const int liveRegion=pendingRomRegion.exchange(0);
+    if((liveRegion==50 || liveRegion==60) && romStream && romModeActive.load())
+      romStream->requestRegion(liveRegion);
+#endif
     engine.setRegion(selectedRegion.load());
     engine.setTimingProfile(selectedTimingProfile.load());
     engine.setYamahaCombined(combinedYamaha.load());
@@ -668,7 +677,7 @@ static void audioWorker(){
               romJobIndex=pending;romJobRegion=selectedRegion.load();
               auto id=song.musicId;auto hz=romJobRegion;
               sonic2Session=mda::inspectRom(*rom).family==mda::SonicRomFamily::Sonic2;
-              sonic2SilenceSamples=0;lastSonic2DiagTime=0;sonic2StartTime=GetTickCount64();sonic2ActiveRegion=hz;sonic2GeneratedFrames=0;sonic2PendingBefore=0;sonic2PendingAfter=0;sonic2AudioPositionSamples=0;sonic2UptimeMilliseconds=0;
+              sonic2SilenceSamples=0;lastSonic2DiagTime=0;sonic2StartTime=GetTickCount64();sonic2ActiveRegion=hz;sonic2TempoTimeout=0;sonic2CurrentTempo=0;sonic2PalFlag=0;sonic2GeneratedFrames=0;sonic2PendingBefore=0;sonic2PendingAfter=0;sonic2AudioPositionSamples=0;sonic2UptimeMilliseconds=0;
               // A fresh persistent CPU is created for each song, and reused
               // by the asynchronous extension tasks.
               try {
@@ -785,6 +794,7 @@ static void audioWorker(){
             sonic2AudioPositionSamples=engine.position();
             sonic2UptimeMilliseconds=now-sonic2StartTime;
             sonic2ActiveRegion=stats.region;
+            sonic2TempoTimeout=stats.tempoTimeout;sonic2CurrentTempo=stats.currentTempo;sonic2PalFlag=stats.palFlag;
             PostMessageW(windowHandle,WM_STATUS,8,0);
           }
         }
@@ -914,7 +924,15 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         PostMessageW(windowHandle,WM_STATUS,1,0);
       }
       if(id==CTRL_PAL || id==CTRL_NTSC){
-        selectedRegion=(id==CTRL_PAL ? 50 : 60);
+        const int chosen=(id==CTRL_PAL ? 50 : 60);
+        if(selectedRegion.load()!=chosen){
+          selectedRegion=chosen;
+#ifdef MDA_ROM_AUDIO_ENABLED
+          // Communicate across threads; do not read/write romStream from UI.
+          // The renderer applies the change between two original Z80 VBlanks.
+          if(romListMode && !romScanOnly)pendingRomRegion.store(chosen);
+#endif
+        }
         PostMessageW(windowHandle,WM_STATUS,1,0);
       }
       if(id==CTRL_PLAY){
@@ -956,7 +974,10 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             L"audio="+std::to_wstring(musicalMs)+L"ms wall="+std::to_wstring(wallMs)+L"ms " +
             L"frames="+std::to_wstring(sonic2GeneratedFrames.load())+L" " +
             L"IRQ pending="+std::to_wstring(sonic2PendingBefore.load())+L"/"+std::to_wstring(sonic2PendingAfter.load())+L" " +
-            L"silence="+std::to_wstring(sonic2SilenceSamples.load()));
+            L"silence="+std::to_wstring(sonic2SilenceSamples.load())+
+            L" tempo="+std::to_wstring(sonic2CurrentTempo.load())+
+            L" tick="+std::to_wstring(sonic2TempoTimeout.load())+
+            L" PALflag="+std::to_wstring(sonic2PalFlag.load()));
         }
         else if(w==4 || w==1){
           int i=current.load();

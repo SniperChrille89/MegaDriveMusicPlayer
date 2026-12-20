@@ -60,6 +60,11 @@ struct Sonic3KStream::Impl {
     uint32_t clock;
     uint32_t ymClock;
     int hz;
+    // Region commands arrive on the UI/audio thread and are applied solely by
+    // the frame-rendering worker. No concurrent access to SoundBus/Z80.
+    std::atomic<int> requestedRegion{0};
+    uint64_t regionAnchorFrame=0;
+    uint64_t regionAnchorCycle=500000;
     uint64_t completedFrames=0;
     uint64_t previousSample=0;
     int lastAddress[2]={-1,-1};
@@ -76,6 +81,7 @@ struct Sonic3KStream::Impl {
     std::atomic<uint64_t> diagnosticPendingBefore{0};
     std::atomic<uint64_t> diagnosticPendingAfter{0};
     std::atomic<uint64_t> diagnosticSamples{0};
+    std::atomic<int> diagnosticTempoTimeout{0}, diagnosticCurrentTempo{0}, diagnosticPalFlag{0};
     std::atomic<unsigned> requestedFadeFrames{0};
     explicit Impl(const std::vector<uint8_t>& rom, uint8_t id, int region)
       : cpu(bus),clock(region==50?3546895u:3579545u),
@@ -110,6 +116,17 @@ struct Sonic3KStream::Impl {
         RomAudioChunk result;
         if(frames==0 || frames>unsigned(hz)*60){result.error="Bad frame count";return result;}
         for(unsigned f=0;f<frames;f++) {
+            // Live region transitions MUST NOT reset CPU/RAM, sound chips,
+            // fade state or the appendable PCM/VGM sample timeline.
+            // A fresh epoch for the frame scheduler prevents old PAL/NTSC
+            // cumulative rounding from contaminating the new rate.
+            const int newRegion=requestedRegion.exchange(0, std::memory_order_acq_rel);
+            if((newRegion==50 || newRegion==60) && newRegion!=hz){
+                hz=newRegion;
+                regionAnchorFrame=completedFrames;
+                regionAnchorCycle=cpu.cycles();
+                bus.z80Write(sonic2?0x1b97:0x1c02,hz==50?1:0);
+            }
             bool switchedOnThisFrame=false;
             // Write to the actual 68K->Z80 music command mailbox.
             // Only the worker advancing this CPU ever touches bus RAM.
@@ -141,11 +158,16 @@ struct Sonic3KStream::Impl {
             // their timing or the CPU instruction stream.
             if(sonic2 && cpu.interruptPending())diagnosticPendingBefore.fetch_add(1,std::memory_order_relaxed);
             cpu.requestInterrupt();
-            const uint64_t target=500000ull+(++completedFrames*uint64_t(clock))/unsigned(hz);
+            ++completedFrames;
+            const uint64_t target=regionAnchorCycle+
+                ((completedFrames-regionAnchorFrame)*uint64_t(clock))/unsigned(hz);
             if(cpu.cycles()<target)cpu.runCycles(target-cpu.cycles());
             if(sonic2){
                 diagnosticFrames.store(completedFrames,std::memory_order_relaxed);
                 if(cpu.interruptPending())diagnosticPendingAfter.fetch_add(1,std::memory_order_relaxed);
+                diagnosticTempoTimeout.store(bus.z80RamRead(0x1B81),std::memory_order_relaxed);
+                diagnosticCurrentTempo.store(bus.z80RamRead(0x1B82),std::memory_order_relaxed);
+                diagnosticPalFlag.store(bus.z80RamRead(0x1B97),std::memory_order_relaxed);
             }
             if(fadeStarted){
                 if(sonic2)sonic2FadeClock.observe(bus);
@@ -214,6 +236,9 @@ void Sonic3KStream::sendCommand(uint8_t command){
 }
 void Sonic3KStream::queueSongAfterFade(uint8_t id){impl_->nextMusic.store(id);}
 void Sonic3KStream::cancelQueuedSong(){impl_->nextMusic.store(0);}
+void Sonic3KStream::requestRegion(int hz){
+    if(hz==50 || hz==60)impl_->requestedRegion.store(hz,std::memory_order_release);
+}
 void Sonic3KStream::beginFade(unsigned seconds){
     if(seconds==0 || seconds>60) return;
     impl_->requestedFadeFrames.store(unsigned(impl_->hz)*seconds);
@@ -224,6 +249,9 @@ namespace mda {
 RomTimingDiagnostics Sonic3KStream::timingDiagnostics() const {
     RomTimingDiagnostics d;
     d.region=impl_->hz;
+    d.tempoTimeout=impl_->diagnosticTempoTimeout.load(std::memory_order_relaxed);
+    d.currentTempo=impl_->diagnosticCurrentTempo.load(std::memory_order_relaxed);
+    d.palFlag=impl_->diagnosticPalFlag.load(std::memory_order_relaxed);
     d.generatedFrames=impl_->diagnosticFrames.load(std::memory_order_relaxed);
     d.pendingBeforeVblank=impl_->diagnosticPendingBefore.load(std::memory_order_relaxed);
     d.pendingAfterVblank=impl_->diagnosticPendingAfter.load(std::memory_order_relaxed);

@@ -33,6 +33,9 @@ struct RomTimingDiagnostics {
     uint64_t pendingAfterVblank=0;
     uint64_t totalSamples=0;
     int region=0;
+    int tempoTimeout=0;
+    int currentTempo=0;
+    int palFlag=0;
 };
 class Sonic3KStream {
 public:
@@ -51,6 +54,8 @@ public:
     // Switch in-place near the end of the original driver fade, without a chip reset.
     void queueSongAfterFade(uint8_t musicId);
     void cancelQueuedSong();
+    // Switch PAL/NTSC on a frame boundary without resetting the Z80, FM or PSG.
+    void requestRegion(int hz);
     RomTimingDiagnostics timingDiagnostics() const;
 private:
     struct Impl;
