@@ -160,7 +160,6 @@ if(MDA_ENABLE_M68K)
     if(MDA_ENABLE_Z80)
         target_sources(mda_rom_audio PRIVATE src/hardware/sonic1_music_stream.cpp)
         target_link_libraries(mda_rom_audio PUBLIC mda_m68k)
-        target_compile_definitions(MegaDriveAudio PRIVATE MDA_SONIC1_AUDIO_ENABLED=1)
     endif()
 endif()
 
@@ -217,6 +216,11 @@ add_executable(MegaDriveAudio WIN32
 target_compile_features(MegaDriveAudio PRIVATE cxx_std_17)
 target_include_directories(MegaDriveAudio PRIVATE src)
 target_compile_definitions(MegaDriveAudio PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+# MegaDriveAudio must exist before attaching compile definitions.
+# Keep Sonic 1 enabled only when both processor backends are available.
+if(MDA_ENABLE_Z80 AND MDA_ENABLE_M68K)
+    target_compile_definitions(MegaDriveAudio PRIVATE MDA_SONIC1_AUDIO_ENABLED=1)
+endif()
 target_link_libraries(MegaDriveAudio PRIVATE mda_rom_catalog mda_sonic_driver_image winmm comdlg32 comctl32 user32 gdi32 shell32)
 if(MDA_ENABLE_Z80)
     target_link_libraries(MegaDriveAudio PRIVATE mda_stem_export)
