@@ -29,7 +29,20 @@ int main(){
  assert(sound.trace()[0].port==0 && sound.trace()[0].value==0x22);
  assert(sound.trace()[1].port==1 && sound.trace()[1].value==0x08);
  assert(sound.trace()[2].chip==mda::Chip::PSG);
+ // Stock 68k SMPS queue byte; must survive bus interactions and Z80 reset.
+ m.write8(0xfff00a,0x81);
+ assert(m.read8(0xfff00a)==0x81 && m.read8(0xeff00a)==0x81);
+ // YM second port is essential for all six FM channels.
+ m.write8(0xa04002,0xa4);m.write8(0xa04003,0x42);
+ assert(sound.trace().size()==5 && sound.trace()[3].port==2 && sound.trace()[4].port==3);
  m.reset();
  assert(m.mainRamRead(0x10)==0 && !m.z80BusRequested());
+ // Exact Sonic 1 SMPS bootstrap condition; $FFF009 must be $80, not zero.
+ assert(m.read8(0xfff009)==0);
+ m.initializeSoundDriverIdle();
+ assert(m.read8(0xfff009)==0x80);
+ assert(m.read8(0xeff009)==0x80);
+ m.write8(0xfff00a,0x81);
+ assert(m.read16(0xfff009)==0x8081);
  std::cout<<"Sonic 1 sound-facing 68000 RAM and MMIO mapping PASS\n";
 }

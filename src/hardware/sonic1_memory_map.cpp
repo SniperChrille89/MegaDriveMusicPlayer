@@ -8,6 +8,11 @@ void Sonic1MemoryMap::setRom(const uint8_t* data,size_t count){
 void Sonic1MemoryMap::reset(){
  mainRam_.fill(0);z80BusRequested_=false;z80ResetAsserted_=false;
 }
+void Sonic1MemoryMap::initializeSoundDriverIdle(){
+ // Sonic 1 SMPS RAM offset 9: v_sound_id.  The 68000 sound queue
+ // checks this against $80 before accepting a new track.
+ mainRam_[0xf009]=0x80;
+}
 uint8_t Sonic1MemoryMap::read8(uint32_t address) const {
  const uint32_t a=address&0xffffff;
  if(a<rom_.size())return rom_[a];

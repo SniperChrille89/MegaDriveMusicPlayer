@@ -1,9 +1,21 @@
 #include "m68k_driver.h"
 #include "m68k.h"
 #include <stdexcept>
+#include <algorithm>
 
 // Musashi's C global bus callbacks: one 68k instance is supported at a time.
 static mda::M68KDriver* active68k=nullptr;
+static uint32_t returnSentinel=0;
+static bool subroutineReturned=false;
+// Musashi calls this BEFORE executing the instruction at the given PC.
+// Ending the timeslice prevents an RTS into our RAM sentinel from being
+// interpreted as an illegal 68000 opcode before the host observes it.
+static void sonic1InstructionHook(unsigned int pc) {
+    if(returnSentinel && (pc & 0x00ffffffu)==returnSentinel) {
+        subroutineReturned=true;
+        m68k_end_timeslice();
+    }
+}
 extern "C" {
 unsigned int m68k_read_memory_8(unsigned int a) {return active68k?active68k->read8(a):0xff;}
 unsigned int m68k_read_memory_16(unsigned int a) {return active68k?active68k->read16(a):0xffff;}
@@ -17,12 +29,58 @@ M68KDriver::M68KDriver(SoundBus& bus):bus_(bus),memory_(bus) {
     if(active68k && active68k!=this) throw std::runtime_error("Only one Musashi 68000 instance supported");
     active68k=this;
     m68k_init();m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+    m68k_set_instr_hook_callback(sonic1InstructionHook);
 }
 void M68KDriver::load(const uint8_t* data,size_t count) {
     memory_.setRom(data,count);reset();
 }
-void M68KDriver::reset() {memory_.reset();m68k_pulse_reset();}
-int M68KDriver::runCycles(int count) {return m68k_execute(count);}
+void M68KDriver::reset() {
+    memory_.reset();
+    memory_.initializeSoundDriverIdle();
+    cycles_=0;
+    m68k_pulse_reset();
+}
+int M68KDriver::runCycles(int count) {
+    if(count<=0)return 0;
+    const int ran=m68k_execute(count);
+    if(ran>0)cycles_+=uint64_t(ran);
+    return ran;
+}
+void M68KDriver::queueSound(uint8_t command) {
+    if(command<0x80) throw std::invalid_argument("Sonic 1 sound IDs begin at $80");
+    // $FFF00A: first sound queue slot in Sonic 1 68K SMPS RAM.
+    memory_.write8(0xfff00a,command);
+}
+bool M68KDriver::callSubroutine(uint32_t entry,uint32_t cycleBudget) {
+    if((entry&1) || entry<0x200 || entry>=memory_.romSize() || !cycleBudget)
+        return false;
+    // Trampoline return sentinel lies in RAM, not in cartridge ROM. Do not
+    // jump to a guessed ROM routine: entry must be independently verified.
+    constexpr uint32_t stackTop=0xffef00;
+    constexpr uint32_t returned=0xffe000;
+    const auto oldPC=m68k_get_reg(nullptr,M68K_REG_PC);
+    const auto oldSP=m68k_get_reg(nullptr,M68K_REG_SP);
+    // Subroutines may read their caller's registers, so preserve the current
+    // CPU register file except PC/A7. Callers must establish sound driver RAM.
+    memory_.write32(stackTop-4,returned);
+    // Musashi may finish the instruction whose hook ended its timeslice;
+    // leave an innocuous NOP at the sentinel rather than $0000/illegal data.
+    memory_.write16(returned,0x4e71);
+    m68k_set_reg(M68K_REG_SP,stackTop-4);
+    m68k_set_reg(M68K_REG_PC,entry);
+    // A single timeslice permits the ROM subroutine to run naturally. The
+    // instruction hook catches the RTS return without executing RAM contents.
+    returnSentinel=returned;
+    subroutineReturned=false;
+    runCycles(int(cycleBudget));
+    const bool ok=subroutineReturned || pc()==returned;
+    returnSentinel=0;
+    subroutineReturned=false;
+    // Restore entry context for deterministic tool-mode invocations.
+    m68k_set_reg(M68K_REG_PC,oldPC);
+    m68k_set_reg(M68K_REG_SP,oldSP);
+    return ok;
+}
 uint32_t M68KDriver::pc() const {return m68k_get_reg(nullptr,M68K_REG_PC);}
 uint8_t M68KDriver::read8(uint32_t a) const {return memory_.read8(a);}
 uint16_t M68KDriver::read16(uint32_t a) const {return memory_.read16(a);}

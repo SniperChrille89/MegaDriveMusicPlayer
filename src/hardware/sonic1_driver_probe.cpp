@@ -20,8 +20,11 @@ bool plausibleHeader(const std::vector<uint8_t>& r,uint32_t at){
  // Every track descriptor begins with a 16-bit offset from song header.
  unsigned valid=0;
  for(unsigned i=0;i<fm+psg;++i){
-  const uint16_t rel=be16(r,at+6+6*i);
-  if(rel && uint64_t(at)+rel<r.size())++valid;
+  // Sonic 1 uses SIGNED 16-bit SMPS channel offsets.  Several FM
+  // channels point backwards into an earlier data stream (e.g. $F412).
+  const int16_t rel=static_cast<int16_t>(be16(r,at+6+6*i));
+  const int64_t target=int64_t(at)+rel;
+  if(rel && target>=0x200 && target<int64_t(r.size()))++valid;
  }
  return valid>=2 && valid==fm+psg;
 }

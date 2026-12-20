@@ -1,0 +1,33 @@
+name: Sonic 1 real 68000 probe build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/hardware/m68k_driver.cpp'
+      - 'src/hardware/sonic1_memory_map.*'
+      - 'tools/sonic1_68k_live_probe.cpp'
+      - 'CMakeLists.txt'
+      - '.github/workflows/sonic1-68k.yml'
+jobs:
+  musashi:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure real Motorola 68000 core
+        run: cmake -S . -B build-m68k -A x64 -DMDA_ENABLE_M68K=ON -DBUILD_TESTING=ON
+      - name: Build 68000 CPU and sound probe
+        run: cmake --build build-m68k --config Release --parallel
+      - name: Run portable tests
+        run: ctest --test-dir build-m68k -C Release --output-on-failure
+      - name: Copy independent probe tools (NO ROM)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force sonic1-tools | Out-Null
+          Copy-Item build-m68k/Release/mda_sonic1_68k_live_probe.exe sonic1-tools/
+          Copy-Item build-m68k/Release/mda_vgm_to_wav.exe sonic1-tools/
+          Set-Content sonic1-tools/TEST.txt 'Locally run: .\mda_sonic1_68k_live_probe.exe "Sonic the Hedgehog.bin" "GreenHill.vgm" 81 5 60; then: .\mda_vgm_to_wav.exe "GreenHill.vgm" "GreenHill.wav". This experiment is not yet a validated live Sonic 1 player. Do not upload or commit copyrighted ROMs.'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sonic1-68000-ROM-Probe-Experimental
+          path: sonic1-tools/
+          if-no-files-found: error
