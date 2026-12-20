@@ -15,6 +15,9 @@ public:
  // Sonic 1 sound RAM is cleared by the game and $FFF009 is then seeded
  // with $80 (no pending sound). Without this, queued music never starts.
  void initializeSoundDriverIdle();
+ // Audio-only DAC stand-in: emulate the Z80 acknowledging completion between VBlanks.
+ // The full sample-accurate Z80 DAC engine still needs implementation.
+ bool acknowledgeDacBetweenFrames();
  size_t romSize() const {return rom_.size();}
  uint8_t read8(uint32_t address) const;
  uint16_t read16(uint32_t address) const;

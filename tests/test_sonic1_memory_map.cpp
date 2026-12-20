@@ -47,6 +47,12 @@ int main(){
  m.initializeSoundDriverIdle();
  assert((m.read8(0xa01ffd)&0x80)==0);
  assert((sound.z80Read(0x1ffd)&0x80)==0);
+ // The sound-only engine must service Z80 DAC busy between frames,
+ // otherwise the original 68K driver can enter the busy retry loop.
+ sound.z80Write(0x1ffd,0xF5);
+ assert(m.acknowledgeDacBetweenFrames());
+ assert(sound.z80Read(0x1ffd)==0x75); // preserve all status bits except bit 7
+ assert(!m.acknowledgeDacBetweenFrames());
  assert(m.read8(0xeff009)==0x80);
  m.write8(0xfff00a,0x81);
  assert(m.read16(0xfff009)==0x8081);

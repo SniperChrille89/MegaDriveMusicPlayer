@@ -15,6 +15,8 @@ public:
     void reset();
     int runCycles(int cycles);
     uint32_t pc() const;
+    uint32_t lastStopPc() const {return lastStopPc_;}
+    bool acknowledgeDacBetweenFrames(){return memory_.acknowledgeDacBetweenFrames();}
     // Execute a real ROM 68000 subroutine without booting Sonic's entire game.
     // Returns false if its RTS is not reached inside the cycle budget.
     // Entry must come from a verified ROM-specific disassembly/locator.
@@ -32,5 +34,6 @@ private:
     SoundBus& bus_;
     Sonic1MemoryMap memory_;
     uint64_t cycles_=0;
+    uint32_t lastStopPc_=0;
 };
 }

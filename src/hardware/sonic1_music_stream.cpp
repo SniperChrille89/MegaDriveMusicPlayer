@@ -6,6 +6,8 @@
 #include <atomic>
 #include <stdexcept>
 #include <string>
+#include <sstream>
+#include <iomanip>
 
 namespace mda {
 struct Sonic1MusicStream::Impl {
@@ -81,11 +83,20 @@ struct Sonic1MusicStream::Impl {
                     fadeActive=false;fadeFinished=false;
                 }
             }
+            // Between VBlanks the real Sonic 1 Z80 DAC processor can clear
+            // its busy flag. Until a timed Z80 DAC engine is integrated,
+            // emulate only this acknowledgement (not the PCM itself).
+            if(frames>0)cpu.acknowledgeDacBetweenFrames();
             // SoundBus timestamps are in synthetic 68000 cycles. The sound
             // driver is called once per VBlank, not at arbitrary host ticks.
             bus.setCycle(cycleTimeline);
             if(!cpu.callSubroutine(update,300000)){
-                out.error="Sonic 1 original UpdateMusic failed to return at frame "+std::to_string(frames);
+                std::ostringstream error;
+                error<<"Sonic 1 original UpdateMusic failed to return at frame "<<frames
+                     <<" (PC=$"<<std::hex<<std::uppercase<<cpu.lastStopPc()
+                     <<", DAC=$"<<std::setw(2)<<std::setfill('0')<<unsigned(cpu.read8(0xa01ffd))
+                     <<std::dec<<")";
+                out.error=error.str();
                 return out;
             }
             ++frames;

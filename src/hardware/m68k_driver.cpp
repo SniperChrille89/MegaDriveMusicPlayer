@@ -152,7 +152,8 @@ bool M68KDriver::callSubroutine(uint32_t entry,uint32_t cycleBudget) {
     try {runCycles(int(cycleBudget));}
     catch (...) {returnSentinel=0;subroutineReturned=false;throw;}
     sonic1Stage("Musashi UpdateMusic: returned from execute");
-    const bool ok=subroutineReturned || pc()==returned;
+    lastStopPc_=pc();
+    const bool ok=subroutineReturned || lastStopPc_==returned;
     returnSentinel=0;
     subroutineReturned=false;
     // Restore entry context for deterministic tool-mode invocations.

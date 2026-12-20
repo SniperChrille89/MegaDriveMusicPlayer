@@ -22,6 +22,16 @@ void Sonic1MemoryMap::initializeSoundDriverIdle(){
  // The real Z80 DAC loader/PCM playback remains separate future work.
  bus_.m68kWrite8(0xa01ffd,0x00);
 }
+bool Sonic1MemoryMap::acknowledgeDacBetweenFrames(){
+ // The original Z80 DAC player clears its busy flag as it consumes a
+ // sample request. No Z80 runs yet in the Sonic 1 sound-only backend.
+ // Leaving the flag set causes UpdateMusic to retry forever on the next
+ // VBlank. Do not clear any other Z80 RAM bytes or sound commands.
+ const uint8_t status=bus_.m68kRead8(0xa01ffd);
+ if(!(status&0x80))return false;
+ bus_.m68kWrite8(0xa01ffd,uint8_t(status&~0x80));
+ return true;
+}
 uint8_t Sonic1MemoryMap::read8(uint32_t address) const {
  const uint32_t a=address&0xffffff;
  if(a<rom_.size())return rom_[a];
