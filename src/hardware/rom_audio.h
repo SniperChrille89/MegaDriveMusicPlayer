@@ -27,6 +27,13 @@ struct RomAudioChunk {
     bool songSwitched=false; // A queued music ID was dispatched in the live Z80 session.
     uint8_t switchedMusicId=0; // Disambiguates a completed earlier async chunk.
 };
+struct RomTimingDiagnostics {
+    uint64_t generatedFrames=0;
+    uint64_t pendingBeforeVblank=0;
+    uint64_t pendingAfterVblank=0;
+    uint64_t totalSamples=0;
+    int region=0;
+};
 class Sonic3KStream {
 public:
     explicit Sonic3KStream(const std::vector<uint8_t>& rom, uint8_t id, int region);
@@ -44,6 +51,7 @@ public:
     // Switch in-place near the end of the original driver fade, without a chip reset.
     void queueSongAfterFade(uint8_t musicId);
     void cancelQueuedSong();
+    RomTimingDiagnostics timingDiagnostics() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

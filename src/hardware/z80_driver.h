@@ -22,6 +22,8 @@ public:
     void requestInterrupt(); // Sonic 3K Z80 V-Int (IM1, vector $0038)
     uint16_t pc() const { return core_.pc; }
     uint64_t cycles() const { return core_.cyc; }
+    bool interruptPending() const { return core_.int_pending != 0; }
+    bool interruptsEnabled() const { return core_.iff1 != 0; }
 private:
     static uint8_t read(void* context,uint16_t address);
     static void write(void* context,uint16_t address,uint8_t value);

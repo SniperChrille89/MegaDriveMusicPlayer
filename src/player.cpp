@@ -55,6 +55,12 @@ static std::atomic<bool> running{true}, pauseRequested{false}, pauseState{false}
 static std::atomic<bool> nextRequested{false}, prevRequested{false}, stopRequested{false};
 static std::atomic<bool> romFadeUiActive{false}; // Expose pending native fade to Play button
 static std::atomic<uint64_t> sonic2SilenceSamples{0}; // real-time playback underrun diagnostics
+static std::atomic<uint64_t> sonic2GeneratedFrames{0};
+static std::atomic<uint64_t> sonic2PendingBefore{0};
+static std::atomic<uint64_t> sonic2PendingAfter{0};
+static std::atomic<uint64_t> sonic2AudioPositionSamples{0};
+static std::atomic<uint64_t> sonic2UptimeMilliseconds{0};
+static std::atomic<int> sonic2ActiveRegion{0};
 static std::atomic<bool> combinedYamaha{false}, analogLowpass{false};
 static std::atomic<bool> monoPlayback{false}; // false = original stereo; true = L+R/2 in both outputs
 static std::atomic<int> analogStrength{45};
@@ -480,6 +486,7 @@ static void audioWorker(){
   constexpr unsigned Sonic2RefillFrames=8;
   bool sonic2Session=false;
   uint64_t lastSonic2DiagTime=0;
+  uint64_t sonic2StartTime=0;
   bool romFadePending=false,romFadeComplete=false;
   uint64_t romFadeEnd=0;
 
@@ -511,7 +518,7 @@ static void audioWorker(){
       // session; they retain a shared_ptr until their work completes.
       if(romJobRunning){romJob.wait();romJob.get();romJobRunning=false;}
       if(extending){extendJob.wait();extendJob.get();extending=false;}
-      romStream.reset();activeRomStream=false;sonic2Session=false;sonic2SilenceSamples=0;
+      romStream.reset();activeRomStream=false;sonic2Session=false;sonic2SilenceSamples=0;sonic2GeneratedFrames=0;sonic2PendingBefore=0;sonic2PendingAfter=0;sonic2AudioPositionSamples=0;sonic2UptimeMilliseconds=0;sonic2ActiveRegion=0;
       romFadePending=false;romFadeComplete=false;romFadeEnd=0;
       streamTotalSamples=0;++streamEpoch;
       romJobIndex=-1;
@@ -661,7 +668,7 @@ static void audioWorker(){
               romJobIndex=pending;romJobRegion=selectedRegion.load();
               auto id=song.musicId;auto hz=romJobRegion;
               sonic2Session=mda::inspectRom(*rom).family==mda::SonicRomFamily::Sonic2;
-              sonic2SilenceSamples=0;lastSonic2DiagTime=0;
+              sonic2SilenceSamples=0;lastSonic2DiagTime=0;sonic2StartTime=GetTickCount64();sonic2ActiveRegion=hz;sonic2GeneratedFrames=0;sonic2PendingBefore=0;sonic2PendingAfter=0;sonic2AudioPositionSamples=0;sonic2UptimeMilliseconds=0;
               // A fresh persistent CPU is created for each song, and reused
               // by the asynchronous extension tasks.
               try {
@@ -759,16 +766,29 @@ static void audioWorker(){
             if(sonic2Session){
               sonic2SilenceSamples.fetch_add(unsigned(kFrames-n));
               const uint64_t now=GetTickCount64();
-              if(now-lastSonic2DiagTime>=3000){
-                lastSonic2DiagTime=now;
-                PostMessageW(windowHandle,WM_STATUS,8,0);
-              }
+
             }
           }
         }else
 #endif
         engine.render(b.data,kFrames);
         playPosition=engine.position();
+#ifdef MDA_ROM_AUDIO_ENABLED
+        if(sonic2Session && activeRomStream && romStream){
+          const uint64_t now=GetTickCount64();
+          if(now-lastSonic2DiagTime>=3000){
+            lastSonic2DiagTime=now;
+            const auto stats=romStream->timingDiagnostics();
+            sonic2GeneratedFrames=stats.generatedFrames;
+            sonic2PendingBefore=stats.pendingBeforeVblank;
+            sonic2PendingAfter=stats.pendingAfterVblank;
+            sonic2AudioPositionSamples=engine.position();
+            sonic2UptimeMilliseconds=now-sonic2StartTime;
+            sonic2ActiveRegion=stats.region;
+            PostMessageW(windowHandle,WM_STATUS,8,0);
+          }
+        }
+#endif
         const uint64_t sec=engine.position()/MegaDriveEngine::Rate;
         if(sec>=lastCheckpoint+5){
           checkpoints.emplace(engine.position(),engine);lastCheckpoint=sec;
@@ -929,8 +949,14 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         else if(w==5)showStatus(L"ROM: Z80 driver could not generate sound for this selection");
         else if(w==3)showStatus(L"ROM: Failed to initialize audio engine");
         else if(w==8 && openedCatalog.family==mda::SonicRomFamily::Sonic2){
-          showStatus(L"Sonic 2 audio buffer underrun: "+std::to_wstring(sonic2SilenceSamples.load())+
-                     L" silent samples accumulated. Please report this number if tempo remains slow.");
+          // Display raw measurements, no inferred speed multiplier.
+          const uint64_t wallMs=sonic2UptimeMilliseconds.load();
+          const uint64_t musicalMs=sonic2AudioPositionSamples.load()*1000/44100;
+          showStatus(L"Sonic2 ["+std::to_wstring(sonic2ActiveRegion.load())+L" Hz active] " +
+            L"audio="+std::to_wstring(musicalMs)+L"ms wall="+std::to_wstring(wallMs)+L"ms " +
+            L"frames="+std::to_wstring(sonic2GeneratedFrames.load())+L" " +
+            L"IRQ pending="+std::to_wstring(sonic2PendingBefore.load())+L"/"+std::to_wstring(sonic2PendingAfter.load())+L" " +
+            L"silence="+std::to_wstring(sonic2SilenceSamples.load()));
         }
         else if(w==4 || w==1){
           int i=current.load();

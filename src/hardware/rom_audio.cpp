@@ -72,6 +72,10 @@ struct Sonic3KStream::Impl {
     OriginalFadeClock fadeClock;
     Sonic2FadeClock sonic2FadeClock;
     bool sonic2=false;
+    std::atomic<uint64_t> diagnosticFrames{0};
+    std::atomic<uint64_t> diagnosticPendingBefore{0};
+    std::atomic<uint64_t> diagnosticPendingAfter{0};
+    std::atomic<uint64_t> diagnosticSamples{0};
     std::atomic<unsigned> requestedFadeFrames{0};
     explicit Impl(const std::vector<uint8_t>& rom, uint8_t id, int region)
       : cpu(bus),clock(region==50?3546895u:3579545u),
@@ -133,9 +137,16 @@ struct Sonic3KStream::Impl {
             if(switchedOnThisFrame){result.songSwitched=true;result.switchedMusicId=command;}
             if(sonic2)sonic2FadeClock.prepare(bus);
             else fadeClock.prepare(bus);
+            // Detect delayed/unserviced Z80 VBlank interrupts without altering
+            // their timing or the CPU instruction stream.
+            if(sonic2 && cpu.interruptPending())diagnosticPendingBefore.fetch_add(1,std::memory_order_relaxed);
             cpu.requestInterrupt();
             const uint64_t target=500000ull+(++completedFrames*uint64_t(clock))/unsigned(hz);
             if(cpu.cycles()<target)cpu.runCycles(target-cpu.cycles());
+            if(sonic2){
+                diagnosticFrames.store(completedFrames,std::memory_order_relaxed);
+                if(cpu.interruptPending())diagnosticPendingAfter.fetch_add(1,std::memory_order_relaxed);
+            }
             if(fadeStarted){
                 if(sonic2)sonic2FadeClock.observe(bus);
                 else fadeClock.observe(bus);
@@ -177,6 +188,7 @@ struct Sonic3KStream::Impl {
         if(end>previousSample){wait(out,end-previousSample);previousSample=end;}
         out.push_back(0x66); // appendable stream terminator
         result.totalSamples=previousSample;
+        if(sonic2)diagnosticSamples.store(previousSample,std::memory_order_relaxed);
         if(first){
             put32(out,4,uint32_t(out.size()-4));
             put32(out,0x18,uint32_t(result.totalSamples));
@@ -205,5 +217,17 @@ void Sonic3KStream::cancelQueuedSong(){impl_->nextMusic.store(0);}
 void Sonic3KStream::beginFade(unsigned seconds){
     if(seconds==0 || seconds>60) return;
     impl_->requestedFadeFrames.store(unsigned(impl_->hz)*seconds);
+}
+}
+
+namespace mda {
+RomTimingDiagnostics Sonic3KStream::timingDiagnostics() const {
+    RomTimingDiagnostics d;
+    d.region=impl_->hz;
+    d.generatedFrames=impl_->diagnosticFrames.load(std::memory_order_relaxed);
+    d.pendingBeforeVblank=impl_->diagnosticPendingBefore.load(std::memory_order_relaxed);
+    d.pendingAfterVblank=impl_->diagnosticPendingAfter.load(std::memory_order_relaxed);
+    d.totalSamples=impl_->diagnosticSamples.load(std::memory_order_relaxed);
+    return d;
 }
 }
