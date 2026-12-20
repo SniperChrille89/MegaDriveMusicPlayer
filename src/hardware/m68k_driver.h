@@ -10,6 +10,7 @@ namespace mda {
 class M68KDriver {
 public:
     explicit M68KDriver(SoundBus& bus);
+    ~M68KDriver();
     void load(const uint8_t* data,size_t count);
     void reset();
     int runCycles(int cycles);

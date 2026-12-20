@@ -37,7 +37,18 @@ struct RomTimingDiagnostics {
     int currentTempo=0;
     int palFlag=0;
 };
-class Sonic3KStream {
+class RomMusicStream {
+public:
+    virtual ~RomMusicStream()=default;
+    virtual RomAudioChunk advanceFrames(unsigned frames)=0;
+    virtual void sendCommand(uint8_t command)=0;
+    virtual void beginFade(unsigned seconds)=0;
+    virtual void queueSongAfterFade(uint8_t musicId)=0;
+    virtual void cancelQueuedSong()=0;
+    virtual void requestRegion(int hz)=0;
+    virtual RomTimingDiagnostics timingDiagnostics() const=0;
+};
+class Sonic3KStream : public RomMusicStream {
 public:
     explicit Sonic3KStream(const std::vector<uint8_t>& rom, uint8_t id, int region);
     ~Sonic3KStream();
@@ -57,6 +68,26 @@ public:
     // Switch PAL/NTSC on a frame boundary without resetting the Z80, FM or PSG.
     void requestRegion(int hz);
     RomTimingDiagnostics timingDiagnostics() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}
+
+namespace mda {
+// Executing the user-supplied Sonic 1 ROM's original 68000 sound routine.
+// This backend requires MDA_ENABLE_M68K and does not embed game music data.
+class Sonic1MusicStream : public RomMusicStream {
+public:
+    explicit Sonic1MusicStream(const std::vector<uint8_t>& rom,uint8_t id,int region);
+    ~Sonic1MusicStream() override;
+    RomAudioChunk advanceFrames(unsigned frames) override;
+    void sendCommand(uint8_t command) override;
+    void beginFade(unsigned seconds) override;
+    void queueSongAfterFade(uint8_t id) override;
+    void cancelQueuedSong() override;
+    void requestRegion(int hz) override;
+    RomTimingDiagnostics timingDiagnostics() const override;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

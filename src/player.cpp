@@ -1,3 +1,4 @@
+#include "hardware/sonic1_sound_entry.h"
 #define UNICODE
 #define _UNICODE
 #include <windows.h>
@@ -383,9 +384,16 @@ static void openRom(){
         scanReason+=L"\nROM audio backend disabled in this build.";
 #endif
     }else if(inspected.family==mda::SonicRomFamily::Sonic1){
+#if !defined(MDA_SONIC1_AUDIO_ENABLED)
         scanOnly=true;
-        scanReason=L"Sonic 1 uses the ORIGINAL Motorola 68000 sound driver, not the Sonic 2/3 Z80 player.";
-        scanReason+=L"\n68000 sound playback is not enabled yet; no synthetic audio will be substituted.";
+        scanReason=L"Sonic 1 requires the original Motorola 68000 sound backend (not compiled in this build).";
+#else
+        const auto entry=mda::locateSonic1SoundEntry(bytes);
+        if(!entry.found){
+            scanOnly=true;
+            scanReason=L"Sonic 1 sound routine not recognized: "+widenAscii(entry.explanation);
+        }
+#endif
         scanReason+=L"\nMusic table analysis: "+widenAscii(inspected.discoveryMessage);
     }else if(inspected.family==mda::SonicRomFamily::Unknown){
         scanOnly=true;
@@ -473,7 +481,7 @@ static void audioWorker(){
 #ifdef MDA_ROM_AUDIO_ENABLED
   std::future<mda::RomAudioResult> romJob;
   bool romJobRunning=false;
-  std::shared_ptr<mda::Sonic3KStream> romStream;
+  std::shared_ptr<mda::RomMusicStream> romStream;
   std::future<mda::RomAudioChunk> extendJob;
   bool extending=false;
   uint64_t streamTotalSamples=0;
@@ -686,7 +694,12 @@ static void audioWorker(){
               // A fresh persistent CPU is created for each song, and reused
               // by the asynchronous extension tasks.
               try {
-                romStream=std::make_shared<mda::Sonic3KStream>(*rom,id,hz);
+                #ifdef MDA_SONIC1_AUDIO_ENABLED
+                if(mda::inspectRom(*rom).family==mda::SonicRomFamily::Sonic1)
+                    romStream=std::make_shared<mda::Sonic1MusicStream>(*rom,id,hz);
+                else
+#endif
+                    romStream=std::make_shared<mda::Sonic3KStream>(*rom,id,hz);
                 auto session=romStream;
                 romJob=std::async(std::launch::async,[session, frames=(sonic2Session?Sonic2InitialFrames:InitialFrames)]{
                     auto chunk=session->advanceFrames(frames);

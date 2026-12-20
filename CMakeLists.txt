@@ -157,6 +157,11 @@ if(MDA_ENABLE_M68K)
     target_link_libraries(mda_m68k PUBLIC mda_sonic1_68k_map)
     add_executable(mda_sonic1_68k_live_probe tools/sonic1_68k_live_probe.cpp)
     target_link_libraries(mda_sonic1_68k_live_probe PRIVATE mda_m68k mda_rom_catalog mda_audio_bus mda_wav_render)
+    if(MDA_ENABLE_Z80)
+        target_sources(mda_rom_audio PRIVATE src/hardware/sonic1_music_stream.cpp)
+        target_link_libraries(mda_rom_audio PUBLIC mda_m68k)
+        target_compile_definitions(MegaDriveAudio PRIVATE MDA_SONIC1_AUDIO_ENABLED=1)
+    endif()
 endif()
 
 # Regression: a sustained PSG note must fade for four seconds, not mute at time zero.

@@ -31,6 +31,9 @@ M68KDriver::M68KDriver(SoundBus& bus):bus_(bus),memory_(bus) {
     m68k_init();m68k_set_cpu_type(M68K_CPU_TYPE_68000);
     m68k_set_instr_hook_callback(sonic1InstructionHook);
 }
+M68KDriver::~M68KDriver(){
+    if(active68k==this){active68k=nullptr;returnSentinel=0;subroutineReturned=false;}
+}
 void M68KDriver::load(const uint8_t* data,size_t count) {
     memory_.setRom(data,count);reset();
 }
