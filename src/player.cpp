@@ -1,4 +1,5 @@
 #include "hardware/sonic1_sound_entry.h"
+#include "hardware/rom_engine_selector.h"
 #define UNICODE
 #define _UNICODE
 #include <windows.h>
@@ -698,12 +699,9 @@ static void audioWorker(){
               // A fresh persistent CPU is created for each song, and reused
               // by the asynchronous extension tasks.
               try {
-                #ifdef MDA_SONIC1_AUDIO_ENABLED
-                if(mda::inspectRom(*rom).family==mda::SonicRomFamily::Sonic1)
-                    romStream=std::make_shared<mda::Sonic1MusicStream>(*rom,id,hz);
-                else
-#endif
-                    romStream=std::make_shared<mda::Sonic3KStream>(*rom,id,hz);
+                // Each ROM family has its own independent CPU backend.
+                // The selected backend shares the existing synthesizer and UI.
+                romStream=mda::createRomMusicStream(*rom,id,hz);
                 auto session=romStream;
                 romJob=std::async(std::launch::async,[session, frames=(sonic2Session?Sonic2InitialFrames:InitialFrames)]{
                     mda::RomAudioChunk chunk;
