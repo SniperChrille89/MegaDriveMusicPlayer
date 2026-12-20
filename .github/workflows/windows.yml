@@ -13,13 +13,24 @@ jobs:
       - name: Check out project
         uses: actions/checkout@v4
       - name: Configure with CMake
-        run: cmake -S . -B build -A x64 -DMDA_ENABLE_Z80=ON -DMDA_ENABLE_M68K=ON
-      - name: Compile Release EXE
-        run: cmake --build build --config Release --parallel
+        run: cmake -S . -B build -A x64 -DMDA_ENABLE_Z80=ON -DMDA_ENABLE_M68K=ON -DBUILD_TESTING=ON -DCMAKE_C_FLAGS_RELWITHDEBINFO="/Od /Zi /DNDEBUG" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="/Od /Zi /DNDEBUG"
+      - name: Compile pinned, unoptimized 68000 configuration (RelWithDebInfo)
+        run: cmake --build build --config RelWithDebInfo --parallel
       - name: Verify native Musashi C core initialization first
-        run: ctest --test-dir build -C Release -R "^sonic1_musashi_core_direct_init$" --output-on-failure
-      - name: Run portable unit tests
-        run: ctest --test-dir build -C Release --output-on-failure
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C RelWithDebInfo -R "^sonic1_musashi_core_direct_init$" -V --output-on-failure
+          exit $LASTEXITCODE
+      - name: Verify 68000 synthetic reset and RTS execution
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C RelWithDebInfo -R "^sonic1_real_musashi_init_reset_and_rts$" -V --output-on-failure
+          exit $LASTEXITCODE
+      - name: Run all regression tests
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C RelWithDebInfo --output-on-failure
+          exit $LASTEXITCODE
       - name: Upload Musashi startup log even if tests fail
         if: always()
         uses: actions/upload-artifact@v4
@@ -33,10 +44,11 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item 'build/Release/MegaDriveAudio.exe' 'dist/' -ErrorAction Stop
-          Copy-Item 'build/Release/mda_rom_probe.exe' 'dist/' -ErrorAction Stop
+          Copy-Item 'build/RelWithDebInfo/MegaDriveAudio.exe' 'dist/' -ErrorAction Stop
+          Copy-Item 'build/RelWithDebInfo/mda_rom_probe.exe' 'dist/' -ErrorAction Stop
           Copy-Item 'unvgz.ps1' 'dist/' -ErrorAction Stop
           Copy-Item 'README.md' 'dist/' -ErrorAction Stop
+          Set-Content 'dist/SONIC1_STATUS.txt' 'Experimental: Musashi CPU initialization and synthetic instruction test must pass in this build. Sonic 1 real ROM audio is NOT yet verified.'
           Copy-Item 'NUKED-LGPL-2.1.txt' 'dist/' -ErrorAction Stop
       - name: Upload EXE ZIP
         uses: actions/upload-artifact@v4

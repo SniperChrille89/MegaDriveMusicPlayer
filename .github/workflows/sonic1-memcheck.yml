@@ -1,12 +1,6 @@
 name: Sonic 1 Musashi memory fault (ASan)
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'CMakeLists.txt'
-      - 'src/hardware/m68k_driver.*'
-      - 'tests/test_musashi_core_direct.c'
-      - '.github/workflows/sonic1-memcheck.yml'
 jobs:
   musashi-asan:
     runs-on: windows-2022
@@ -22,14 +16,30 @@ jobs:
           '-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG:FULL /INCREMENTAL:NO'
       - name: Build isolated Musashi smoke test with symbols
         run: cmake --build build-asan --config Release --target mda_test_musashi_core_direct --parallel
-      - name: Run CPU init (capture first invalid memory access)
+      - name: Run CPU init with explicit stdout, stderr and process exit capture
         id: asan
         continue-on-error: true
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path '.\build-asan\Release\mda_test_musashi_core_direct.exe').Path
           $env:ASAN_OPTIONS = 'symbolize=1:abort_on_error=1:detect_leaks=0:log_path=musashi_asan'
-          & .\build-asan\Release\mda_test_musashi_core_direct.exe 2>&1 | Tee-Object -FilePath musashi_asan_console.txt
-          exit $LASTEXITCODE
+          # Avoid native stderr being promoted to a terminating PowerShell ErrorRecord.
+          $p = Start-Process -FilePath $exe -Wait -PassThru -NoNewWindow `
+              -RedirectStandardOutput 'musashi_asan_stdout.txt' `
+              -RedirectStandardError 'musashi_asan_stderr.txt'
+          $code = $p.ExitCode
+          "exit_code=$code" | Out-File -FilePath 'musashi_asan_exit.txt' -Encoding utf8
+          Write-Host "ASan process exit code: $code"
+          Write-Host '--- stdout ---'
+          Get-Content 'musashi_asan_stdout.txt' -ErrorAction SilentlyContinue
+          Write-Host '--- stderr ---'
+          Get-Content 'musashi_asan_stderr.txt' -ErrorAction SilentlyContinue
+          Get-ChildItem -File 'musashi_asan.*' -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "--- $($_.Name) ---"
+            Get-Content $_.FullName -ErrorAction SilentlyContinue
+          }
+          if ($code -ne 0) { exit 1 }
       - name: Upload ASan report and PDBs even on a crash
         if: always()
         uses: actions/upload-artifact@v4
@@ -37,7 +47,9 @@ jobs:
           name: Sonic1-Musashi-ASan-Trace
           if-no-files-found: warn
           path: |
-            musashi_asan_console.txt
+            musashi_asan_stdout.txt
+            musashi_asan_stderr.txt
+            musashi_asan_exit.txt
             musashi_asan.*
             build-asan/Release/*.pdb
             build-asan/Release/mda_test_musashi_core_direct.exe
