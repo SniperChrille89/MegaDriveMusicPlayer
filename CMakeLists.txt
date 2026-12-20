@@ -176,8 +176,18 @@ if(MDA_ENABLE_M68K)
         add_test(NAME sonic1_real_musashi_init_reset_and_rts COMMAND mda_test_sonic1_68k_cpu_startup)
         set_tests_properties(sonic1_real_musashi_init_reset_and_rts PROPERTIES ENVIRONMENT "MDA_SONIC1_TRACE=1")
     endif()
+    # Musashi constructs a large opcode dispatch table during m68k_init().
+    # The direct test with a 16 MiB stack reaches the end of initialization
+    # on Windows; apply the same reserve to every 68000-consuming executable.
+    # A linker reserve affects the default stack for threads created by the EXE.
+    if(MSVC)
+        target_link_options(mda_test_sonic1_68k_cpu_startup PRIVATE "/STACK:16777216")
+    endif()
     add_executable(mda_sonic1_68k_live_probe tools/sonic1_68k_live_probe.cpp)
     target_link_libraries(mda_sonic1_68k_live_probe PRIVATE mda_m68k mda_rom_catalog mda_audio_bus mda_wav_render)
+    if(MSVC)
+        target_link_options(mda_sonic1_68k_live_probe PRIVATE "/STACK:16777216")
+    endif()
     # Sonic 1 runs in its OWN parallel execution library. It does not add
     # Motorola 68000 dependencies to the proven Sonic 2/3 Z80 engine.
     if(MDA_ENABLE_Z80)
@@ -202,6 +212,9 @@ if(MDA_ENABLE_Z80)
     if(BUILD_TESTING)
         add_executable(mda_test_rom_engine_selector tests/test_rom_engine_selector.cpp)
         target_link_libraries(mda_test_rom_engine_selector PRIVATE mda_rom_engine_selector)
+        if(MSVC AND MDA_ENABLE_M68K)
+            target_link_options(mda_test_rom_engine_selector PRIVATE "/STACK:16777216")
+        endif()
         add_test(NAME sonic_rom_dispatch_68000_vs_z80 COMMAND mda_test_rom_engine_selector)
     endif()
 endif()
@@ -257,6 +270,10 @@ add_executable(MegaDriveAudio WIN32
     src/ym3438.c
 )
 target_compile_features(MegaDriveAudio PRIVATE cxx_std_17)
+if(MSVC AND MDA_ENABLE_M68K)
+    # Avoid Windows default 1 MiB stack when constructing the opcode table.
+    target_link_options(MegaDriveAudio PRIVATE "/STACK:16777216")
+endif()
 target_include_directories(MegaDriveAudio PRIVATE src)
 target_compile_definitions(MegaDriveAudio PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 # MegaDriveAudio must exist before attaching compile definitions.

@@ -20,12 +20,17 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Continue'
-          & .\build-native\RelWithDebInfo\mda_test_musashi_core_direct.exe *> musashi_native_console.txt
-          $code = $LASTEXITCODE
-          Get-Content musashi_native_console.txt
+          $exe = (Resolve-Path '.\build-native\RelWithDebInfo\mda_test_musashi_core_direct.exe').Path
+          $p = Start-Process -FilePath $exe -Wait -PassThru -NoNewWindow -RedirectStandardOutput musashi_native_stdout.txt -RedirectStandardError musashi_native_stderr.txt
+          $code = $p.ExitCode
+          Get-Content musashi_native_stdout.txt -ErrorAction SilentlyContinue
+          Get-Content musashi_native_stderr.txt -ErrorAction SilentlyContinue
+          "exit_code=$code" | Out-File -FilePath musashi_native_exit.txt -Encoding utf8
           Write-Host "CPU test exit code: $code"
           if ($code -ne 0) { exit 1 }
+      - name: Verify native CPU via CTest
+        if: steps.smoke.outcome == 'success'
+        run: ctest --test-dir build-native -C RelWithDebInfo -R "^sonic1_musashi_core_direct_init$" --output-on-failure
       - name: Upload source-resolved crash dump and symbols
         if: always()
         uses: actions/upload-artifact@v4
@@ -33,7 +38,9 @@ jobs:
           name: Sonic1-Musashi-Native-Crash
           if-no-files-found: warn
           path: |
-            musashi_native_console.txt
+            musashi_native_stdout.txt
+            musashi_native_stderr.txt
+            musashi_native_exit.txt
             musashi_windows_crash.txt
             musashi_windows_crash.dmp
             build-native/RelWithDebInfo/*.pdb

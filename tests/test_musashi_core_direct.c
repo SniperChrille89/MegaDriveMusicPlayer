@@ -54,5 +54,6 @@ int main(void) {
     fputs("[CORE] m68k_init returned\n",stderr);fflush(stderr);
     m68k_set_cpu_type(M68K_CPU_TYPE_68000);
     fputs("[CORE] m68k_set_cpu_type returned\n",stderr);fflush(stderr);
+    fputs("[CORE] PASS: native m68k_init + CPU type\n",stderr);fflush(stderr);
     return 0;
 }
