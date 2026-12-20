@@ -1,4 +1,5 @@
 #include "rom_catalog.h"
+#include "sonic1_driver_probe.h"
 #include <algorithm>
 #include <cctype>
 namespace mda {
@@ -173,9 +174,35 @@ RomCatalog inspectRom(const std::vector<uint8_t>& data){
         r.profile="Sonic 2 (original Z80 driver, experimental playback)";
     } else if(sonicTitle && (normal.find("SONICTHEHEDGEHOG")!=std::string::npos || normal.find("SONIC1")!=std::string::npos)){
         r.family=SonicRomFamily::Sonic1;
-        r.profile="Sonic 1 (68000 driver; not implemented)";
+        r.profile="Sonic 1 (original 68000 SMPS driver; ROM analysis)";
     } else {
         r.profile="Unknown sound driver (no song catalog)";
+    }
+    if(r.family==SonicRomFamily::Sonic1){
+        // Sonic 1 US/JP/EU stock SMPS BGM command table $81..$93.
+        // The labels come from the original disassembly, not embedded ROM text.
+        // A catalog is exposed for analysis EVEN WHEN the 68k driver cannot
+        // execute yet; never mark these entries as playable in the UI.
+        static const char* const names[]={
+            "Green Hill Zone", "Labyrinth Zone", "Marble Zone",
+            "Star Light Zone", "Spring Yard Zone", "Scrap Brain Zone",
+            "Invincibility", "Extra Life", "Special Stage",
+            "Title Screen", "Ending", "Boss", "Final Zone",
+            "Act Clear", "Game Over", "Continue", "Credits",
+            "Drowning", "Chaos Emerald"
+        };
+        for(unsigned i=0;i<19;++i){
+            const uint8_t id=uint8_t(0x81+i);
+            const char* h="0123456789ABCDEF";
+            std::string label=names[i];label+=" [$";
+            label+=h[id>>4];label+=h[id&15];label+="]";
+            r.tracks.push_back({id,std::move(label)});
+        }
+        const auto probe=probeSonic1MusicTable(data);
+        r.discoveredFromRom=probe.found;
+        r.hasSoundTestProfile=true; // catalog available; GUI still scan-only
+        r.discoveryMessage=probe.message;
+        return r;
     }
     if(r.family==SonicRomFamily::Sonic2){
         // Canonical sound command IDs from Sonic Retro s2disasm/s2.constants.asm.

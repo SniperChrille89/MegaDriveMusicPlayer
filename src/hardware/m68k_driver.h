@@ -1,5 +1,5 @@
 #pragma once
-#include "audio_bus.h"
+#include "sonic1_memory_map.h"
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -20,6 +20,6 @@ public:
     void write16(uint32_t address,uint16_t value);
 private:
     SoundBus& bus_;
-    std::vector<uint8_t> rom_;
+    Sonic1MemoryMap memory_;
 };
 }

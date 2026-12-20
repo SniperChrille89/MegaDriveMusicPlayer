@@ -1,0 +1,46 @@
+#include "sonic1_memory_map.h"
+#include <stdexcept>
+namespace mda {
+void Sonic1MemoryMap::setRom(const uint8_t* data,size_t count){
+ if(!data && count)throw std::invalid_argument("Invalid 68000 ROM buffer");
+ if(count)rom_.assign(data,data+count);else rom_.clear();
+}
+void Sonic1MemoryMap::reset(){
+ mainRam_.fill(0);z80BusRequested_=false;z80ResetAsserted_=false;
+}
+uint8_t Sonic1MemoryMap::read8(uint32_t address) const {
+ const uint32_t a=address&0xffffff;
+ if(a<rom_.size())return rom_[a];
+ // The Mega Drive mirrors 64 KiB of work RAM at $E00000-$FFFFFF.
+ if(a>=0xe00000)return mainRam_[a&0xffff];
+ if(a>=0xa00000 && a<=0xa01fff)return bus_.m68kRead8(a);
+ if(a>=0xa04000 && a<=0xa04003)return bus_.m68kRead8(a);
+ // The stock SMPS UpdateMusic routine waits until Z80 bus is granted.
+ if(a==0xa11100 || a==0xa11101)return 0; // synchronous grant in audio-only mode
+ if(a==0xa11200 || a==0xa11201)return z80ResetAsserted_?0:1;
+ // A deterministic open-bus stand-in for VDP/control registers.
+ return 0xff;
+}
+uint16_t Sonic1MemoryMap::read16(uint32_t address) const {
+ return uint16_t((uint16_t(read8(address))<<8)|read8(address+1));
+}
+uint32_t Sonic1MemoryMap::read32(uint32_t address) const {
+ return (uint32_t(read16(address))<<16)|read16(address+2);
+}
+void Sonic1MemoryMap::write8(uint32_t address,uint8_t value){
+ const uint32_t a=address&0xffffff;
+ if(a>=0xe00000){mainRam_[a&0xffff]=value;return;}
+ if(a==0xa11100 || a==0xa11101){z80BusRequested_=(value&1)!=0;return;}
+ if(a==0xa11200 || a==0xa11201){z80ResetAsserted_=(value&1)==0;return;}
+ bus_.m68kWrite8(a,value);
+}
+void Sonic1MemoryMap::write16(uint32_t address,uint16_t value){
+ const uint32_t a=address&0xffffff;
+ if(a==0xa11100){z80BusRequested_=(value&0x100)!=0;return;}
+ if(a==0xa11200){z80ResetAsserted_=(value&0x100)==0;return;}
+ write8(a,uint8_t(value>>8));write8(a+1,uint8_t(value));
+}
+void Sonic1MemoryMap::write32(uint32_t address,uint32_t value){
+ write16(address,uint16_t(value>>16));write16(address+2,uint16_t(value));
+}
+}

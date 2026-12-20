@@ -382,8 +382,12 @@ static void openRom(){
         scanOnly=true;
         scanReason+=L"\nROM audio backend disabled in this build.";
 #endif
-    }else if(inspected.family==mda::SonicRomFamily::Sonic1 ||
-             inspected.family==mda::SonicRomFamily::Unknown){
+    }else if(inspected.family==mda::SonicRomFamily::Sonic1){
+        scanOnly=true;
+        scanReason=L"Sonic 1 uses the ORIGINAL Motorola 68000 sound driver, not the Sonic 2/3 Z80 player.";
+        scanReason+=L"\n68000 sound playback is not enabled yet; no synthetic audio will be substituted.";
+        scanReason+=L"\nMusic table analysis: "+widenAscii(inspected.discoveryMessage);
+    }else if(inspected.family==mda::SonicRomFamily::Unknown){
         scanOnly=true;
         scanReason=L"This ROM's original sound driver is not implemented yet.";
         scanReason+=L"\nDetected profile: "+widenAscii(inspected.profile);

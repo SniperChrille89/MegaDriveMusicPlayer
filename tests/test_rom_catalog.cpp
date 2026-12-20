@@ -101,7 +101,7 @@ int main(int argc,char** argv){
  const std::string title1="SONIC THE HEDGEHOG";
  std::copy(title1.begin(),title1.end(),s1.begin()+0x150);
  auto first=mda::inspectRom(s1);
- assert(first.valid && first.family==mda::SonicRomFamily::Sonic1 && !first.hasSoundTestProfile);
+ assert(first.valid && first.family==mda::SonicRomFamily::Sonic1 && first.hasSoundTestProfile && first.tracks.size()==19);
  if(argc>1){
    std::ifstream f(argv[1],std::ios::binary);
    if(!f){std::cerr<<"Cannot open ROM\n";return 2;}
