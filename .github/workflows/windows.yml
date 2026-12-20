@@ -13,8 +13,8 @@ jobs:
       - name: Check out project
         uses: actions/checkout@v4
       - name: Configure with CMake
-        run: cmake -S . -B build -A x64 -DMDA_ENABLE_Z80=ON -DMDA_ENABLE_M68K=ON -DBUILD_TESTING=ON -DCMAKE_C_FLAGS_RELWITHDEBINFO="/O2 /Zi /DNDEBUG" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="/O2 /Zi /DNDEBUG"
-      - name: Compile optimized player with unoptimized Musashi only (RelWithDebInfo)
+        run: cmake -S . -B build -A x64 -DMDA_ENABLE_Z80=ON -DMDA_ENABLE_M68K=ON -DBUILD_TESTING=ON -DCMAKE_C_FLAGS_RELWITHDEBINFO="/Od /Zi /DNDEBUG" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="/Od /Zi /DNDEBUG"
+      - name: Compile selectively optimized player with proven stable Musashi configuration
         run: cmake --build build --config RelWithDebInfo --parallel
       - name: Verify native Musashi C core initialization first
         shell: pwsh

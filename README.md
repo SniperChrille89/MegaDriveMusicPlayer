@@ -114,3 +114,6 @@ See [README_v037.md](README_v037.md). The ROM playback path now uses Sonic 3K's
 original `$E1` fade algorithm and distributes its 40 native steps over the
 requested 3 / 5 second durations without altering FM modulation operators in
 host code.
+
+
+**v0.82 build correction:** See `README_v082_SAFE_OPTIMIZATION.md`. Global `/Od` restored for Windows Musashi stability; selected renderer/exports optimized individually.

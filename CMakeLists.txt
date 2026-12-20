@@ -45,6 +45,13 @@ target_compile_features(mda_s3k_rom_scan PRIVATE cxx_std_17)
 add_library(mda_wav_render STATIC src/hardware/wav_render.cpp src/engine.cpp src/ym3438.c)
 target_include_directories(mda_wav_render PUBLIC src)
 target_compile_features(mda_wav_render PUBLIC cxx_std_17)
+# v0.82: preserve the *proven* /Od RelWithDebInfo configuration for
+# Musashi and the native direct-init smoke test. Optimize the standalone
+# audio renderer instead of changing every translation unit in the app.
+if(MSVC)
+    target_compile_options(mda_wav_render PRIVATE "$<$<CONFIG:RelWithDebInfo>:/O2>")
+endif()
+
 add_executable(mda_vgm_to_wav tools/vgm_to_wav.cpp)
 target_link_libraries(mda_vgm_to_wav PRIVATE mda_wav_render)
 
@@ -115,6 +122,13 @@ if(MDA_ENABLE_Z80)
     target_include_directories(mda_stem_export PUBLIC src)
     target_link_libraries(mda_stem_export PUBLIC mda_rom_audio mda_wav_render)
     target_compile_features(mda_stem_export PRIVATE cxx_std_17)
+    # Stem mixing / file generation is CPU-intensive and isolated from
+    # Musashi's sensitive init/dispatch code.
+    if(MSVC)
+        target_compile_options(mda_stem_export PRIVATE "$<$<CONFIG:RelWithDebInfo>:/O2>")
+        target_compile_options(mda_z80 PRIVATE "$<$<CONFIG:RelWithDebInfo>:/O2>")
+        target_compile_options(mda_rom_audio PRIVATE "$<$<CONFIG:RelWithDebInfo>:/O2>")
+    endif()
     target_include_directories(mda_rom_audio PUBLIC src)
     target_link_libraries(mda_rom_audio PUBLIC mda_z80 mda_sonic_driver_image mda_rom_catalog)
     target_compile_features(mda_rom_audio PRIVATE cxx_std_17)
@@ -293,6 +307,13 @@ add_executable(MegaDriveAudio WIN32
     src/ym3438.c
 )
 target_compile_features(MegaDriveAudio PRIVATE cxx_std_17)
+# The GUI's 68000-facing player.cpp remains /Od, while its self-contained
+# YM2612 synthesis and PCM mixer translation units regain optimization.
+if(MSVC)
+    set_source_files_properties(src/ym3438.c src/engine.cpp PROPERTIES
+        COMPILE_OPTIONS "$<$<CONFIG:RelWithDebInfo>:/O2>")
+endif()
+
 if(MSVC AND MDA_ENABLE_M68K)
     # Avoid Windows default 1 MiB stack when constructing the opcode table.
     target_link_options(MegaDriveAudio PRIVATE "/STACK:16777216")
