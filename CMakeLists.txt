@@ -147,7 +147,9 @@ if(MDA_ENABLE_M68K)
         VERBATIM
     )
     add_library(mda_m68k STATIC src/hardware/m68k_driver.cpp
-        ${musashi_upstream_SOURCE_DIR}/m68kcpu.c ${MDA_MUSASHI_GEN}/m68kops.c)
+        ${musashi_upstream_SOURCE_DIR}/m68kcpu.c
+        ${musashi_upstream_SOURCE_DIR}/softfloat/softfloat.c
+        ${MDA_MUSASHI_GEN}/m68kops.c)
     target_include_directories(mda_m68k PUBLIC src ${musashi_upstream_SOURCE_DIR} ${MDA_MUSASHI_GEN})
     # The instruction hook must be compiled into Musashi itself, not just
     # registered in the C++ wrapper, or the trampoline return is never caught.

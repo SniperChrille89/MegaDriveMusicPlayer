@@ -468,6 +468,8 @@ static void audioWorker(){
   for(auto& b:buffers){b.header.lpData=(LPSTR)b.data;b.header.dwBufferLength=sizeof b.data;
     waveOutPrepareHeader(wo,&b.header,sizeof(WAVEHDR));b.header.dwFlags|=WHDR_DONE;}
   MegaDriveEngine engine;bool loaded=false;int pending=-1;
+  // Valid in both Z80-enabled and portable/68k-only Windows builds.
+  bool activeRomStream=false;
 #ifdef MDA_ROM_AUDIO_ENABLED
   std::future<mda::RomAudioResult> romJob;
   bool romJobRunning=false;
@@ -475,7 +477,6 @@ static void audioWorker(){
   std::future<mda::RomAudioChunk> extendJob;
   bool extending=false;
   uint64_t streamTotalSamples=0;
-  bool activeRomStream=false;
   uint64_t streamEpoch=0,extendEpoch=0;
   // Z80 runs in single video frames. Maintain ~60 ms of future ROM data,
   // not whole seconds. Windows keeps only ~46 ms of queued PCM.
