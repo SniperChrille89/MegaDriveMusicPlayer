@@ -362,8 +362,10 @@ void MegaDriveEngine::sample(int16_t* output) {
         lowpassR_ += alpha*(r-lowpassR_);
         l=lowpassL_;r=lowpassR_;
     } else { lowpassL_=l; lowpassR_=r; }
-    output[0]=(int16_t)clamp16(l);
-    output[1]=(int16_t)clamp16(r);
+    // Final linear gain, after the complete YM2612/PSG/DAC mix and optional
+    // analogue low-pass. Never boost chips independently or compress peaks.
+    output[0]=(int16_t)clamp16(l*playbackGain_);
+    output[1]=(int16_t)clamp16(r*playbackGain_);
     if(paused_ && pauseTailFrames_>0) --pauseTailFrames_;
 }
 void MegaDriveEngine::render(int16_t* dst,int frames){

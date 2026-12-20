@@ -296,6 +296,13 @@ if(BUILD_TESTING)
     add_test(NAME wav_stem_fade_end_timing COMMAND mda_test_stem_fade_schedule)
 endif()
 
+# Playback output trim is deliberately separate from offline WAV/stem gain.
+if(BUILD_TESTING)
+    add_executable(mda_test_playback_gain tests/test_playback_gain.cpp)
+    target_link_libraries(mda_test_playback_gain PRIVATE mda_wav_render)
+    add_test(NAME playback_plus_3db_preserves_stems COMMAND mda_test_playback_gain)
+endif()
+
 if(NOT WIN32)
     message(STATUS "Non-Windows host: building portable CPU/bus tests only")
     return()

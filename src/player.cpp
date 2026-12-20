@@ -841,6 +841,10 @@ static void audioWorker(){
       if(loaded && !engine.isFinished()){
         engine.setVolumes(volumePercent[0].load(),volumePercent[1].load(),
                           volumePercent[2].load(),volumePercent[3].load());
+        // +3 dB reference playback level, downstream of the chip mix.
+        // The Master slider remains 100% at its default, and stem/WAV
+        // export keeps its existing calibrated, unboosted PCM levels.
+        engine.setPlaybackGainDb3(true);
 #ifdef MDA_ROM_AUDIO_ENABLED
         if(activeRomStream){
           // Never advance YM/PSG state beyond the Z80 trace horizon. If a
