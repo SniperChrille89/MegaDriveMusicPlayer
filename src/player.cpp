@@ -80,6 +80,7 @@ static std::atomic<int> requested{-1}, current{-1};
 static std::atomic<bool> running{true}, pauseRequested{false}, pauseState{false};
 static std::atomic<bool> nextRequested{false}, prevRequested{false}, stopRequested{false};
 static std::atomic<bool> romFadeUiActive{false}; // Expose pending native fade to Play button
+static std::atomic<bool> romSfxIdle{false}; // Stop silences music but keeps the original driver alive for SFX
 static std::atomic<uint64_t> sonic2SilenceSamples{0}; // real-time playback underrun diagnostics
 static std::atomic<uint64_t> sonic2GeneratedFrames{0};
 static std::atomic<uint64_t> sonic2PendingBefore{0};
@@ -572,7 +573,7 @@ static void audioWorker(){
       loaded=false;pending=-1;current=-1;
       requested=-1;nextRequested=false;prevRequested=false;
       stopRequested=false;pauseRequested=false;pauseState=false;
-      romFadeUiActive=false;
+      romFadeUiActive=false;romSfxIdle=false;
       loadedVgm.clear();checkpoints.clear();lastCheckpoint=0;
       playDuration=0;playPosition=0;playLoopStart=UINT64_MAX;
 #ifdef MDA_ROM_AUDIO_ENABLED
@@ -611,11 +612,13 @@ static void audioWorker(){
       requested=-1;pending=-1;nextRequested=false;prevRequested=false;
 #ifdef MDA_ROM_AUDIO_ENABLED
       if(activeRomStream && romStream && loaded && !engine.isFinished()) {
+        if(!romSfxIdle.load()) {
         // The fade is generated INSIDE the original Sonic 3K sound driver.
         // No master fade and no host-side FM TL rewriting.
         romStream->cancelQueuedSong();
         romStream->beginFade(5);
         romFadePending=true;romFadeComplete=false;romFadeUiActive=true;
+        }
       } else
 #endif
       if(loaded && !engine.isFinished()) {
@@ -638,13 +641,15 @@ static void audioWorker(){
           // A second selection of the queued song overrides the native fade.
           // Any selection during a Stop fade (no queued target) also overrides.
           // The current Z80/OPN2/PSG session and audio device stay alive.
-          const bool interrupt=mda::shouldInterruptFade(romFadePending,pending,r);
+          const bool wasIdle=romSfxIdle.load();
+          const bool interrupt=wasIdle || mda::shouldInterruptFade(romFadePending,pending,r);
           pending=r;
           if(interrupt){
             romStream->cancelQueuedSong();
             romStream->sendCommand(target.musicId);
             romFadePending=false;romFadeComplete=false;romFadeEnd=0;
-            romFadeUiActive=false;
+            romFadeUiActive=false;romSfxIdle=false;
+            if(wasIdle){current=r;pending=-1;PostMessageW(windowHandle,WM_STATUS,4,0);}
           }else{
             romStream->queueSongAfterFade(target.musicId);
             if(!romFadePending)romStream->beginFade(3);
@@ -716,7 +721,7 @@ static void audioWorker(){
           engine.setRegion(romJobRegion);engine.setTimingProfile(0);
           engine.enableRomStream();activeRomStream=true;++streamEpoch;
           romFadePending=false;romFadeComplete=false;romFadeEnd=0;
-          romFadeUiActive=false;
+          romFadeUiActive=false;romSfxIdle=false;
           streamTotalSamples=result.totalSamples;
           currentFileRate=romJobRegion;currentFileRateDeclared=true;
           loaded=true;current=pending;pending=-1;
@@ -734,22 +739,17 @@ static void audioWorker(){
     }
 #endif
 #ifdef MDA_ROM_AUDIO_ENABLED
-    // Wait until the original driver reports its fade finished and its
-    // remaining YM/PSG commands have actually been rendered.
+    // Music Stop is NOT driver shutdown: leave the original CPU, YM2612,
+    // PSG and appendable audio timeline alive after the native fade.  This
+    // is essential to play SFX against a silent background.  ROM switching
+    // still tears down the old driver through sourceResetRequest above.
     if(romFadeComplete && engine.position()>=romFadeEnd){
-      engine.stop();loaded=false;activeRomStream=false;
-      romFadePending=false;romFadeComplete=false;romFadeUiActive=false;++streamEpoch;
-      // Stop ends the live ROM session. Previously romStream kept the old
-      // Sonic 1 M68KDriver alive, so the next Play tried to create a second
-      // Musashi instance and failed. Keep the stream alive during an ordinary
-      // song-to-song transition, but release it after the Stop fade ends.
-      // An async extension owns a shared_ptr: join it before clearing ours.
-      if(extending){
-        extendJob.wait();
-        try {(void)extendJob.get();}catch(...){}
-        extending=false;
-      }
-      romStream.reset();
+      romFadePending=false;romFadeComplete=false;romFadeUiActive=false;
+      romSfxIdle=true;
+      romFadeEnd=0;
+      PostMessageW(windowHandle,WM_STATUS,9,0);
+      // Do not call engine.stop(), clear activeRomStream or reset romStream.
+      // The refill scheduler below continues advancing the driver in silence.
     }
 #endif
     if(pending>=0 && (!loaded || engine.isFinished())){
@@ -1129,7 +1129,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(romListMode){
 #ifdef MDA_ROM_AUDIO_ENABLED
           int i=(int)SendMessageW(listHandle,LB_GETCURSEL,0,0);
-          if(i>=0 && (current.load()!=i || romFadeUiActive.load())) requestSong(i);
+          if(i>=0 && (current.load()!=i || romFadeUiActive.load() || romSfxIdle.load())) requestSong(i);
           else if(i>=0 && current.load()==i) pauseRequested=true;
 #else
           showRomPending();
@@ -1154,7 +1154,8 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
       if(listHandle)InvalidateRect(listHandle,nullptr,FALSE);
       if(romListMode){
         if(romScanOnly)return 0;
-        if(w==6)showStatus(openedCatalog.family==mda::SonicRomFamily::Sonic1
+        if(w==9)showStatus(L"Music stopped | original sound driver running | SFX ready");
+        else if(w==6)showStatus(openedCatalog.family==mda::SonicRomFamily::Sonic1
           ? L"Sonic 1: Starting Motorola 68000 audio session..."
           : L"ROM: Starting persistent Z80 audio session...");
         else if(w==5){
