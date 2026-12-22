@@ -30,8 +30,8 @@
 #endif
 #include "engine.h"
 #include "hardware/rom_catalog.h"
-#include "hardware/sonic_driver_image.h"
 #include "hardware/sfx_dispatch.h"
+#include "hardware/sonic_driver_image.h"
 #include "hardware/stereo_mono.h"
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "comdlg32.lib")
@@ -39,10 +39,10 @@
 
 struct Song {std::wstring path, title; bool fromRom=false; uint8_t musicId=0;};
 static HWND windowHandle{}, listHandle{}, sfxListHandle{}, statusHandle{}, profileHandle{}, nowPlayingHandle{};
+static std::vector<mda::SfxEntry> sfxEntries;
+static std::atomic<int> requestedSfx{-1};
 static mda::RomCatalog openedCatalog;
 static std::vector<mda::RomTrack> romTracks;
-static std::vector<mda::RomTrack> sfxTracks;
-static std::atomic<int> requestedSfx{-1};
 static bool romListMode=false;
 static bool romScanOnly=false; // ROM catalog is available, but this sound driver cannot run yet
 static std::atomic<bool> romModeActive{false};
@@ -102,49 +102,6 @@ static const int CTRL_OPEN=101,CTRL_PLAY=102,CTRL_PREV=103,CTRL_NEXT=104,CTRL_ST
 static const UINT WM_STATUS=WM_APP+10;
 static const UINT WM_EXPORT_DONE=WM_APP+45;
 static const UINT WM_EXPORT_PROGRESS=WM_APP+46;
-// Only original sound-driver IDs are queued. Metadata labels below are
-// references, not sampled sounds or files bundled with this application.
-static std::vector<mda::RomTrack> soundEffectCatalog(mda::SonicRomFamily family){
-    std::vector<mda::RomTrack> result;
-    int lo=0, hi=-1;
-    std::map<int,std::string> names;
-    if(family==mda::SonicRomFamily::Sonic1){
-        lo=0xA0;hi=0xD0;
-        names={{0xA0,"Jump"},{0xA1,"Checkpoint"},{0xA3,"Death"},
-               {0xA4,"Skid"},{0xA6,"Spikes"},{0xA7,"Push"},
-               {0xAA,"Splash"},{0xAC,"Boss hit"},{0xAD,"Bubble"},
-               {0xAF,"Shield"},{0xB2,"Drowning"},{0xB4,"Bumper"},
-               {0xB5,"Ring"},{0xBE,"Roll"},{0xC1,"Break monitor"},
-               {0xC3,"Giant ring"},{0xC6,"Lost rings"}};
-    }else if(family==mda::SonicRomFamily::Sonic2){
-        // S2 uses the original Z80 command queue ($1B89), distinct from BGM.
-        lo=0xA0;hi=0xF0;
-        names={{0xA0,"Jump"},{0xA1,"Checkpoint"},{0xA3,"Hurt"},
-               {0xA4,"Skid"},{0xAC,"Boss hit"},{0xAD,"Air bubble"},
-               {0xB5,"Ring"},{0xBC,"Spin dash release"},
-               {0xBE,"Roll"},{0xC1,"Explosion"},{0xC6,"Lost rings"},
-               {0xCC,"Spring"},{0xCF,"Signpost"},{0xE0,"Spin dash rev"},
-               {0xEE,"Mecha Sonic buzz"},{0xEF,"Large laser"}};
-    }else if(family==mda::SonicRomFamily::Sonic3 ||
-             family==mda::SonicRomFamily::Sonic3AndKnuckles){
-        lo=0x32;hi=0xD8;
-        names={{0x32,"Ring"},{0x33,"Ring (left)"},{0x34,"Lost rings"},
-               {0x35,"Hurt"},{0x37,"Spikes"},{0x38,"Air bubble"},
-               {0x39,"Splash"},{0x3C,"Roll"},{0x50,"Projectile"},
-               {0x51,"Missile explosion"},{0x61,"Smash"},{0x63,"Switch"},
-               {0x70,"Jump"},{0x7C,"Boss hit"},{0x91,"Ice puff"},
-               {0xCD,"Checkpoint"},{0xD1,"Spring"}};
-    }
-    const char* hex="0123456789ABCDEF";
-    for(int id=lo;id<=hi;++id){
-        if(!mda::isSfxId(family,uint8_t(id)))continue;
-        std::string name="SFX ";
-        if(const auto it=names.find(id);it!=names.end())name=it->second;
-        name+=" [$";name+=hex[id>>4];name+=hex[id&15];name+="]";
-        result.push_back({uint8_t(id),std::move(name)});
-    }
-    return result;
-}
 static std::wstring appDirectory();
 static std::wstring widenAscii(const std::string&);
 static void showStatus(const std::wstring&);
@@ -402,7 +359,8 @@ static void openSong(){
   if(!GetOpenFileNameW(&ofn))return;
   if(romListMode){
     if(!resetAudioForSourceChange())return;
-    romListMode=false;romScanOnly=false;romModeActive=false;romTracks.clear();
+    romListMode=false;romScanOnly=false;romModeActive=false;romTracks.clear();sfxEntries.clear();requestedSfx=-1;
+    if(sfxListHandle)SendMessageW(sfxListHandle,LB_RESETCONTENT,0,0);
     SendMessageW(listHandle,LB_RESETCONTENT,0,0);
     {std::lock_guard<std::mutex> lock(songsMutex);songs.clear();}
     current=-1;
@@ -496,21 +454,21 @@ static void openRom(){
     {std::lock_guard<std::mutex> lock(romMutex);openedRom=std::make_shared<const std::vector<uint8_t>>(std::move(bytes));}
     openedCatalog=std::move(inspected);
     romTracks=openedCatalog.tracks;
+    sfxEntries=mda::candidateSoundEffects(openedCatalog.family);
+    requestedSfx=-1;
+    if(sfxListHandle){
+        SendMessageW(sfxListHandle,LB_RESETCONTENT,0,0);
+        for(const auto& item:sfxEntries){
+            const std::wstring name=widenAscii(item.label);
+            SendMessageW(sfxListHandle,LB_ADDSTRING,0,(LPARAM)name.c_str());
+        }
+    }
     romTitle=widenAscii(openedCatalog.overseasTitle);
     {
         std::lock_guard<std::mutex> lock(songsMutex);
         songs.clear();
     }
     current=-1;
-    requestedSfx.store(-1);
-    sfxTracks=soundEffectCatalog(openedCatalog.family);
-    if(sfxListHandle){
-      SendMessageW(sfxListHandle,LB_RESETCONTENT,0,0);
-      for(const auto& effect:sfxTracks){
-          const std::wstring label=widenAscii(effect.label);
-          SendMessageW(sfxListHandle,LB_ADDSTRING,0,(LPARAM)label.c_str());
-      }
-    }
     SendMessageW(listHandle,LB_RESETCONTENT,0,0);
     for(const auto& track:romTracks){
         const std::wstring label=widenAscii(track.label);
@@ -613,7 +571,7 @@ static void audioWorker(){
       engine=MegaDriveEngine{};
       loaded=false;pending=-1;current=-1;
       requested=-1;nextRequested=false;prevRequested=false;
-      stopRequested=false;pauseRequested=false;pauseState=false;requestedSfx=-1;
+      stopRequested=false;pauseRequested=false;pauseState=false;
       romFadeUiActive=false;
       loadedVgm.clear();checkpoints.clear();lastCheckpoint=0;
       playDuration=0;playPosition=0;playLoopStart=UINT64_MAX;
@@ -622,7 +580,7 @@ static void audioWorker(){
       // session; they retain a shared_ptr until their work completes.
       if(romJobRunning){romJob.wait();romJob.get();romJobRunning=false;}
       if(extending){extendJob.wait();extendJob.get();extending=false;}
-      romStream.reset();activeRomStream=false;sonic2Session=false;sonic2SilenceSamples=0;sonic2GeneratedFrames=0;sonic2PendingBefore=0;sonic2PendingAfter=0;sonic2AudioPositionSamples=0;sonic2UptimeMilliseconds=0;sonic2ActiveRegion=0;sonic2TempoTimeout=0;sonic2CurrentTempo=0;sonic2PalFlag=0;
+      romStream.reset();requestedSfx=-1;activeRomStream=false;sonic2Session=false;sonic2SilenceSamples=0;sonic2GeneratedFrames=0;sonic2PendingBefore=0;sonic2PendingAfter=0;sonic2AudioPositionSamples=0;sonic2UptimeMilliseconds=0;sonic2ActiveRegion=0;sonic2TempoTimeout=0;sonic2CurrentTempo=0;sonic2PalFlag=0;
       romFadePending=false;romFadeComplete=false;romFadeEnd=0;
       streamTotalSamples=0;++streamEpoch;
       romJobIndex=-1;
@@ -633,14 +591,17 @@ static void audioWorker(){
 #ifdef MDA_ROM_AUDIO_ENABLED
     // Only the audio worker accesses romStream. The render job will consume
     // the queued command at its next original Z80 video-frame boundary.
-    // Send SFX to the existing session; do not touch playback transport,
-    // music queue or fade. The render worker applies this on a frame boundary.
-    const int effect=requestedSfx.exchange(-1);
-    if(effect>=0 && romStream && romModeActive.load() && !romFadePending)
-        romStream->sendSfx(uint8_t(effect));
     const int liveRegion=pendingRomRegion.exchange(0);
     if((liveRegion==50 || liveRegion==60) && romStream && romModeActive.load())
       romStream->requestRegion(liveRegion);
+#endif
+#ifdef MDA_ROM_AUDIO_ENABLED
+    // SFX is independent of the music selection and does not invoke fade.
+    // Dispatch to the persistent original driver from its owner thread.
+    const int effectCommand=requestedSfx.exchange(-1);
+    if(effectCommand>=0 && effectCommand<=255 && activeRomStream && romStream &&
+       romModeActive.load() && !romScanOnly && !romFadePending)
+        romStream->sendCommand(static_cast<uint8_t>(effectCommand));
 #endif
     engine.setRegion(selectedRegion.load());
     engine.setTimingProfile(selectedTimingProfile.load());
@@ -978,6 +939,20 @@ static void audioWorker(){
   for(auto& b:buffers)waveOutUnprepareHeader(wo,&b.header,sizeof(WAVEHDR));
   waveOutClose(wo);CloseHandle(event);
 }
+// Subclass for repeatable single-click activation, including the selected row.
+static LRESULT CALLBACK sfxListProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR){
+  if(msg==WM_LBUTTONUP){
+#ifdef MDA_ROM_AUDIO_ENABLED
+    const LRESULT hit=SendMessageW(hwnd,LB_ITEMFROMPOINT,0,l);
+    if(HIWORD(hit)==0){
+      const int i=LOWORD(hit);
+      if(romListMode && !romScanOnly && i>=0 && i<(int)sfxEntries.size())
+        requestedSfx.store(sfxEntries[i].command);
+    }
+#endif
+  }
+  return DefSubclassProc(hwnd,msg,w,l);
+}
 static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
   switch(msg){
     case WM_CREATE:{
@@ -999,12 +974,13 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
       CreateWindowW(L"BUTTON",L"Open VGM / VGZ",WS_CHILD|WS_VISIBLE,790,24,156,33,hwnd,(HMENU)CTRL_OPEN,nullptr,nullptr);
       label(L"TRACKLIST",24,98,350,27);
       listHandle=CreateWindowExW(0,L"LISTBOX",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS,
-              24,132,340,251,hwnd,(HMENU)CTRL_LIST,nullptr,nullptr);
+              24,132,340,260,hwnd,(HMENU)(INT_PTR)CTRL_LIST,nullptr,nullptr);
       SendMessageW(listHandle,WM_SETFONT,(WPARAM)uiFont,TRUE);
-      label(L"SOUND EFFECTS  ·  SINGLE CLICK",24,398,350,27);
+      label(L"SFX  ·  SINGLE CLICK TO PLAY",24,409,350,27);
       sfxListHandle=CreateWindowExW(0,L"LISTBOX",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS,
-              24,433,340,257,hwnd,(HMENU)CTRL_SFX_LIST,nullptr,nullptr);
+              24,443,340,247,hwnd,(HMENU)(INT_PTR)CTRL_SFX_LIST,nullptr,nullptr);
       SendMessageW(sfxListHandle,WM_SETFONT,(WPARAM)uiFont,TRUE);
+      SetWindowSubclass(sfxListHandle,sfxListProc,1,0);
       statusHandle=label(L"Open a ROM or VGM to begin",24,710,340,22);
       label(L"NOW PLAYING",396,89,540,24);
       nowPlayingHandle=label(L"No track selected",396,112,550,25);
@@ -1163,16 +1139,6 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
       if(id==CTRL_STOP && !romScanOnly)stopRequested=true;
       if(id==CTRL_PREV){if(romListMode){int i=(int)SendMessageW(listHandle,LB_GETCURSEL,0,0);int n=(int)romTracks.size();if(n>0){i=(i-1+n)%n;SendMessageW(listHandle,LB_SETCURSEL,i,0);requestSong(i);}}else prevRequested=true;}
       if(id==CTRL_NEXT){if(romListMode){int i=(int)SendMessageW(listHandle,LB_GETCURSEL,0,0);int n=(int)romTracks.size();if(n>0){i=(i+1)%n;SendMessageW(listHandle,LB_SETCURSEL,i,0);requestSong(i);}}else nextRequested=true;}
-      // Clear selection after the click, allowing repeated triggering of the
-      // same effect with just one mouse click each time.
-      if(id==CTRL_SFX_LIST && HIWORD(w)==LBN_SELCHANGE){
-        const int row=(int)SendMessageW(sfxListHandle,LB_GETCURSEL,0,0);
-        SendMessageW(sfxListHandle,LB_SETCURSEL,(WPARAM)-1,0);
-        if(romModeActive.load() && !romScanOnly && row>=0 && row<(int)sfxTracks.size()){
-            requestedSfx.store(sfxTracks[row].command);
-        }
-        return 0;
-      }
       if(id==CTRL_LIST && HIWORD(w)==LBN_DBLCLK){
 #ifdef MDA_ROM_AUDIO_ENABLED
         if(romListMode && romScanOnly)showRomPending();
@@ -1259,6 +1225,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
       return 0;
     }
     case WM_DESTROY:
+      if(sfxListHandle)RemoveWindowSubclass(sfxListHandle,sfxListProc,1);
       running=false;
       if(uiFont)DeleteObject(uiFont);
       if(uiHeaderFont)DeleteObject(uiHeaderFont);
@@ -1272,7 +1239,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR,int show){
   WNDCLASSW wc{};wc.lpfnWndProc=wndProc;wc.hInstance=inst;wc.lpszClassName=L"MegaDriveAudioPlayerClass";
   wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);
   if(!RegisterClassW(&wc))return 1;
-  windowHandle=CreateWindowExW(0,wc.lpszClassName,L"Sonic Soundtracker Desktop v0.85",WS_OVERLAPPEDWINDOW,
+  windowHandle=CreateWindowExW(0,wc.lpszClassName,L"Sonic Soundtracker Desktop v0.84",WS_OVERLAPPEDWINDOW,
     CW_USEDEFAULT,CW_USEDEFAULT,980,810,nullptr,nullptr,inst,nullptr);
   if(!windowHandle)return 2;
   ShowWindow(windowHandle,show);UpdateWindow(windowHandle);

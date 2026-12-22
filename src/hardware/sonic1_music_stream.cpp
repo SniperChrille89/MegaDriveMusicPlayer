@@ -3,7 +3,6 @@
 #include "sonic1_sound_entry.h"
 #include "audio_bus.h"
 #include "sonic_driver_image.h"
-#include "sfx_dispatch.h"
 #include "z80_driver.h"
 #include <algorithm>
 #include <atomic>
@@ -38,7 +37,6 @@ struct Sonic1MusicStream::Impl {
     std::atomic<int> fadeSeconds{0};
     std::atomic<uint8_t> nextMusic{0};
     std::atomic<uint8_t> command{0};
-    std::atomic<uint8_t> sfxCommand{0};
     unsigned fadeElapsed=0;
     unsigned fadeFrames=0;
 
@@ -114,10 +112,6 @@ struct Sonic1MusicStream::Impl {
                     fadeActive=false;fadeFinished=false;
                 }
             }
-            // SFX use the game's second SMPS sound queue, not the BGM slot.
-            // Original 68000 driver handles priority and channel override.
-            if(const auto sfx=sfxCommand.exchange(0))
-                cpu.queueSfx(sfx);
             // Start the sound co-processor's frame at the same emulated time
             // as 68000 VBlank. Real hardware runs both CPUs simultaneously.
             // If the original DAC writer happens to hold its brief busy flag
@@ -206,7 +200,6 @@ Sonic1MusicStream::Sonic1MusicStream(const std::vector<uint8_t>& rom,uint8_t id,
 Sonic1MusicStream::~Sonic1MusicStream()=default;
 RomAudioChunk Sonic1MusicStream::advanceFrames(unsigned count){return impl_->advance(count);}
 void Sonic1MusicStream::sendCommand(uint8_t id){impl_->command.store(id);}
-void Sonic1MusicStream::sendSfx(uint8_t id){if(isSfxId(SonicRomFamily::Sonic1,id))impl_->sfxCommand.store(id);}
 void Sonic1MusicStream::beginFade(unsigned seconds){if(seconds)impl_->fadeSeconds.store(int(seconds));}
 void Sonic1MusicStream::queueSongAfterFade(uint8_t id){impl_->nextMusic.store(id);}
 void Sonic1MusicStream::cancelQueuedSong(){impl_->nextMusic.store(0);}

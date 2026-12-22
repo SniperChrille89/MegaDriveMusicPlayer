@@ -42,7 +42,6 @@ public:
     virtual ~RomMusicStream()=default;
     virtual RomAudioChunk advanceFrames(unsigned frames)=0;
     virtual void sendCommand(uint8_t command)=0;
-    virtual void sendSfx(uint8_t command)=0; // Independent original-driver SFX queue
     virtual void beginFade(unsigned seconds)=0;
     virtual void queueSongAfterFade(uint8_t musicId)=0;
     virtual void cancelQueuedSong()=0;
@@ -61,7 +60,6 @@ public:
     RomAudioChunk advanceFrames(unsigned frames);
     // Post an original Sonic 3K sound command, e.g. $E1 fade-out.
     void sendCommand(uint8_t command);
-    void sendSfx(uint8_t command) override;
     // Execute original $E1 with FM steps paced over exactly this many seconds.
     void beginFade(unsigned seconds);
     // Switch in-place near the end of the original driver fade, without a chip reset.
@@ -85,7 +83,6 @@ public:
     ~Sonic1MusicStream() override;
     RomAudioChunk advanceFrames(unsigned frames) override;
     void sendCommand(uint8_t command) override;
-    void sendSfx(uint8_t command) override;
     void beginFade(unsigned seconds) override;
     void queueSongAfterFade(uint8_t id) override;
     void cancelQueuedSong() override;

@@ -1,5 +1,4 @@
 #include "m68k_driver.h"
-#include "sfx_dispatch.h"
 #include "m68k.h"
 #include <stdexcept>
 #include <algorithm>
@@ -127,11 +126,6 @@ void M68KDriver::queueSound(uint8_t command) {
     if(command<0x80) throw std::invalid_argument("Sonic 1 sound IDs begin at $80");
     // $FFF00A: first sound queue slot in Sonic 1 68K SMPS RAM.
     memory_.write8(0xfff00a,command);
-}
-void M68KDriver::queueSfx(uint8_t command) {
-    if(!isSfxId(SonicRomFamily::Sonic1,command))throw std::invalid_argument("Sonic 1 SFX command out of range");
-    // $FFF00B: second SMPS command queue; retains music state in $FFF00A.
-    memory_.write8(sonic1SfxQueue,command);
 }
 bool M68KDriver::callSubroutine(uint32_t entry,uint32_t cycleBudget) {
     if((entry&1) || entry<0x200 || entry>=memory_.romSize() || !cycleBudget)
