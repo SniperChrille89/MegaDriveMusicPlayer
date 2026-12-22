@@ -31,6 +31,7 @@
 #include "engine.h"
 #include "hardware/rom_catalog.h"
 #include "hardware/sfx_dispatch.h"
+#include "hardware/rom_refill.h"
 #include "hardware/sonic_driver_image.h"
 #include "hardware/stereo_mono.h"
 #pragma comment(lib, "winmm.lib")
@@ -633,6 +634,17 @@ static void audioWorker(){
     int r=requested.exchange(-1);
     if(r>=0){
 #ifdef MDA_ROM_AUDIO_ENABLED
+      // If the VGM reader finished unexpectedly, a live ROM session cannot
+      // accept another song through the exhausted PCM timeline. Rebuild only
+      // in that exceptional case; normal Stop/SFX keep the driver intact.
+      if(activeRomStream && engine.isFinished()){
+        if(extending){extendJob.wait();try{(void)extendJob.get();}catch(...){}extending=false;}
+        activeRomStream=false;romStream.reset();++streamEpoch;
+        engine=MegaDriveEngine{};loaded=false;
+        romFadePending=false;romFadeComplete=false;romFadeEnd=0;
+        romFadeUiActive=false;romSfxIdle=false;
+        streamTotalSamples=0;
+      }
       if(activeRomStream && romStream && loaded && !engine.isFinished()){
         Song target;bool valid=false;
         {std::lock_guard<std::mutex> lock(songsMutex);
@@ -828,10 +840,15 @@ static void audioWorker(){
 #ifdef MDA_ROM_AUDIO_ENABLED
     // Render more original-driver events while the previous audio is playing.
     // Never reset the emulated chips at the chunk boundary.
+    // CRITICAL: do not require streamTotalSamples > engine.position().
+    // Following Stop the driver may run exactly to the end of its traced
+    // horizon. The old strict comparison then prevented EVERY future frame
+    // from being generated, so even newly queued music/SFX stayed silent.
+    // A completed native fade is not a reason to suspend the Z80 scheduler.
     if(activeRomStream && !extending && !romJobRunning && romStream &&
-       streamTotalSamples>engine.position() &&
-       streamTotalSamples-engine.position()<(sonic2Session?Sonic2AheadThreshold:AheadThreshold) &&
-       !engine.isFading() && !engine.isFinished() && !romFadeComplete) {
+       mda::needsRomRefill(streamTotalSamples,engine.position(),
+           sonic2Session?Sonic2AheadThreshold:AheadThreshold) &&
+       !engine.isFading() && !engine.isFinished()) {
         extending=true;extendEpoch=streamEpoch;
         auto session=romStream;
         extendJob=std::async(std::launch::async,[session, frames=(sonic2Session?Sonic2RefillFrames:RefillFrames)]{return session->advanceFrames(frames);});

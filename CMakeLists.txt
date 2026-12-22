@@ -357,3 +357,11 @@ else()
 endif()
 set_target_properties(MegaDriveAudio PROPERTIES OUTPUT_NAME "MegaDriveAudio")
 
+
+# v0.85.3: ensure a drained ROM timeline can resume after Stop.
+if(BUILD_TESTING)
+  add_executable(mda_test_rom_refill tests/test_rom_refill.cpp)
+  target_include_directories(mda_test_rom_refill PRIVATE src)
+  target_compile_features(mda_test_rom_refill PRIVATE cxx_std_17)
+  add_test(NAME rom_refill_after_stop COMMAND mda_test_rom_refill)
+endif()
