@@ -530,6 +530,8 @@ static void audioWorker(){
 #ifdef MDA_ROM_AUDIO_ENABLED
   std::future<mda::RomAudioResult> romJob;
   bool romJobRunning=false;
+  int startupSfx=-1; // Preserve first SFX while a silent ROM driver boots.
+  int deferredSfx=-1; // Preserve SFX requested while Stop is fading.
   std::shared_ptr<mda::RomMusicStream> romStream;
   std::future<mda::RomAudioChunk> extendJob;
   bool extending=false;
@@ -582,7 +584,7 @@ static void audioWorker(){
       // session; they retain a shared_ptr until their work completes.
       if(romJobRunning){romJob.wait();romJob.get();romJobRunning=false;}
       if(extending){extendJob.wait();extendJob.get();extending=false;}
-      romStream.reset();requestedSfx=-1;activeRomStream=false;sonic2Session=false;sonic2SilenceSamples=0;sonic2GeneratedFrames=0;sonic2PendingBefore=0;sonic2PendingAfter=0;sonic2AudioPositionSamples=0;sonic2UptimeMilliseconds=0;sonic2ActiveRegion=0;sonic2TempoTimeout=0;sonic2CurrentTempo=0;sonic2PalFlag=0;
+      romStream.reset();requestedSfx=-1;startupSfx=-1;deferredSfx=-1;activeRomStream=false;sonic2Session=false;sonic2SilenceSamples=0;sonic2GeneratedFrames=0;sonic2PendingBefore=0;sonic2PendingAfter=0;sonic2AudioPositionSamples=0;sonic2UptimeMilliseconds=0;sonic2ActiveRegion=0;sonic2TempoTimeout=0;sonic2CurrentTempo=0;sonic2PalFlag=0;
       romFadePending=false;romFadeComplete=false;romFadeEnd=0;
       streamTotalSamples=0;++streamEpoch;
       romJobIndex=-1;
@@ -601,9 +603,41 @@ static void audioWorker(){
     // SFX is independent of the music selection and does not invoke fade.
     // Dispatch to the persistent original driver from its owner thread.
     const int effectCommand=requestedSfx.exchange(-1);
-    if(effectCommand>=0 && effectCommand<=255 && activeRomStream && romStream &&
-       romModeActive.load() && !romScanOnly && !romFadePending)
-        romStream->sendCommand(static_cast<uint8_t>(effectCommand));
+    if(effectCommand>=0 && effectCommand<=255 && romModeActive.load() && !romScanOnly){
+      if(activeRomStream && romStream){
+        if(romFadePending && !romSfxIdle.load()) deferredSfx=effectCommand;
+        else romStream->sendCommand(static_cast<uint8_t>(effectCommand));
+      } else if(!romJobRunning && !romStream && pending<0 && requested.load()<0){
+        // SFX before the first song: boot the original driver with no music.
+        // Build the first VGM/PCM horizon asynchronously like a normal song.
+        std::shared_ptr<const std::vector<uint8_t>> rom;
+        {std::lock_guard<std::mutex> lock(romMutex);rom=openedRom;}
+        if(rom){
+          try {
+            startupSfx=effectCommand;
+            const int hz=selectedRegion.load();
+            sonic2Session=mda::inspectRom(*rom).family==mda::SonicRomFamily::Sonic2;
+            romJobIndex=-2;romJobRegion=hz;
+            romStream=mda::createRomMusicStream(*rom,0,hz);
+            auto session=romStream;
+            romJob=std::async(std::launch::async,[session,frames=(sonic2Session?Sonic2InitialFrames:InitialFrames)]{
+              auto chunk=session->advanceFrames(frames);
+              mda::RomAudioResult result;
+              result.vgm=std::move(chunk.vgm);result.error=std::move(chunk.error);
+              result.totalSamples=chunk.totalSamples;
+              return result;
+            });
+            romJobRunning=true;
+          } catch(const std::exception& e){
+            recordRomAudioFailure(e.what());romStream.reset();startupSfx=-1;
+            PostMessageW(windowHandle,WM_STATUS,5,0);
+          }
+        }
+      } else {
+        // During the asynchronous first-song load, keep the most recent SFX.
+        startupSfx=effectCommand;
+      }
+    }
 #endif
     engine.setRegion(selectedRegion.load());
     engine.setTimingProfile(selectedTimingProfile.load());
@@ -658,6 +692,7 @@ static void audioWorker(){
           pending=r;
           if(interrupt){
             romStream->cancelQueuedSong();
+            deferredSfx=-1;
             romStream->sendCommand(target.musicId);
             romFadePending=false;romFadeComplete=false;romFadeEnd=0;
             romFadeUiActive=false;romSfxIdle=false;
@@ -711,7 +746,9 @@ static void audioWorker(){
             romFadePending=false;romFadeComplete=false;romFadeEnd=0;
             romFadeUiActive=false;
             PostMessageW(windowHandle,WM_STATUS,4,0);
-          } else if(romFadePending && chunk.fadeFinished){
+          } else if(romFadePending && chunk.fadeFinished && !romFadeComplete){
+            // FadeFinished is sticky in the native driver. Capture its first
+            // audio sample horizon ONCE, otherwise Stop can never complete.
             romFadeComplete=true;romFadeEnd=chunk.totalSamples;
           }
         }
@@ -724,7 +761,36 @@ static void audioWorker(){
       catch(...){result.error="ROM startup failed unexpectedly";}
       romJobRunning=false;
       // Discard a stale result when a different song/mode was requested.
-      if(romJobIndex==pending && romModeActive.load() && !result.error.empty()){
+      if(romJobIndex==-2 && romModeActive.load()){
+        // Complete silent boot before dispatching its first SFX command.
+        std::string err;
+        if(!result.error.empty() || result.vgm.empty() || !engine.load(result.vgm,err)){
+          recordRomAudioFailure(!result.error.empty()?result.error:
+              (err.empty()?"Silent SFX driver boot returned no VGM":"Silent SFX boot: "+err));
+          romStream.reset();startupSfx=-1;loaded=false;
+          PostMessageW(windowHandle,WM_STATUS,5,0);
+        }else{
+          engine.setRegion(romJobRegion);engine.setTimingProfile(0);
+          engine.enableRomStream();activeRomStream=true;++streamEpoch;
+          streamTotalSamples=result.totalSamples;playDuration=streamTotalSamples;
+          loaded=true;romSfxIdle=true;romFadePending=false;romFadeComplete=false;
+          current=-1;loadedVgm=result.vgm;checkpoints.clear();
+          playPosition=0;lastCheckpoint=0;
+          if(pending>=0){
+            Song song;bool valid=false;
+            {std::lock_guard<std::mutex> lock(songsMutex);
+              if(pending<(int)songs.size()){song=songs[pending];valid=true;}}
+            if(valid && song.fromRom && song.musicId){
+              romStream->sendCommand(song.musicId);
+              current=pending;pending=-1;romSfxIdle=false;
+              PostMessageW(windowHandle,WM_STATUS,4,0);
+            }
+          } else if(startupSfx>=0 && startupSfx<=255){
+            romStream->sendCommand(static_cast<uint8_t>(startupSfx));
+          }
+          startupSfx=-1;
+        }
+      }else if(romJobIndex==pending && romModeActive.load() && !result.error.empty()){
         recordRomAudioFailure(result.error);
         loaded=false;pending=-1;PostMessageW(windowHandle,WM_STATUS,5,0);
       }else if(romJobIndex==pending && romModeActive.load() && !result.vgm.empty()){
@@ -759,6 +825,10 @@ static void audioWorker(){
       romFadePending=false;romFadeComplete=false;romFadeUiActive=false;
       romSfxIdle=true;
       romFadeEnd=0;
+      if(deferredSfx>=0 && deferredSfx<=255 && romStream){
+        romStream->sendCommand(static_cast<uint8_t>(deferredSfx));
+      }
+      deferredSfx=-1;
       PostMessageW(windowHandle,WM_STATUS,9,0);
       // Do not call engine.stop(), clear activeRomStream or reset romStream.
       // The refill scheduler below continues advancing the driver in silence.
