@@ -546,10 +546,12 @@ static void audioWorker(){
   // than the Sonic 3 driver. Its 1-frame async refills could routinely
   // arrive after waveOut ran out of traced samples. Silence padding then
   // slows the *musical* timeline relative to the real wall clock.
+  // Shorten queued Sonic 2 audio from ~450 to ~160 ms for lower SFX click latency.
+  // Retain a multi-frame refill (5 frames) to mitigate Z80 worker underruns.
   // Keep the existing, proven S3K/S3 pipeline unchanged.
-  constexpr uint64_t Sonic2AheadThreshold=MegaDriveEngine::Rate*45/100;
-  constexpr unsigned Sonic2InitialFrames=30;
-  constexpr unsigned Sonic2RefillFrames=8;
+  constexpr uint64_t Sonic2AheadThreshold=MegaDriveEngine::Rate*16/100;
+  constexpr unsigned Sonic2InitialFrames=12;
+  constexpr unsigned Sonic2RefillFrames=5;
   bool sonic2Session=false;
   uint64_t lastSonic2DiagTime=0;
   uint64_t sonic2StartTime=0;
