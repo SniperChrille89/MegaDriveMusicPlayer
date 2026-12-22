@@ -1,6 +1,7 @@
 #include "rom_audio.h"
 #include "sonic_driver_image.h"
 #include "rom_catalog.h"
+#include "sfx_dispatch.h"
 #include "fade_transition.h"
 #include "original_fade_clock.h"
 #include "sonic2_fade_clock.h"
@@ -70,6 +71,7 @@ struct Sonic3KStream::Impl {
     int lastAddress[2]={-1,-1};
     bool first=true;
     std::atomic<uint8_t> queuedCommand{0};
+    std::atomic<uint8_t> queuedSfx{0};
     std::atomic<uint8_t> nextMusic{0};
     bool fadeStarted=false;
     bool fadeCountObserved=false;
@@ -171,6 +173,13 @@ struct Sonic3KStream::Impl {
                     switchedOnThisFrame=true;
                 }
             }
+            // Each original Z80 driver has a separate SFX input mailbox.
+            // Never route SFX via queuedCommand: that path cancels fades and
+            // tells the player it switched music.
+            if(const uint8_t sfx=queuedSfx.exchange(0)){
+                const uint16_t sfxMailbox=sonic2?sonic2SfxQueue:sonic3SfxQueue;
+                bus.z80Write(sfxMailbox,sfx);
+            }
             if(switchedOnThisFrame){result.songSwitched=true;result.switchedMusicId=command;}
             if(sonic2)sonic2FadeClock.prepare(bus);
             else fadeClock.prepare(bus);
@@ -253,6 +262,9 @@ void Sonic3KStream::sendCommand(uint8_t command){
     if(command!=0xE1 && command!=0xE5 && command!=0xE2 && command!=0xE3 && command!=0xF9)
         impl_->requestedFadeFrames.store(0);
     impl_->queuedCommand.store(command);
+}
+void Sonic3KStream::sendSfx(uint8_t id){
+    if(isSfxId(impl_->sonic2?SonicRomFamily::Sonic2:SonicRomFamily::Sonic3,id))impl_->queuedSfx.store(id);
 }
 void Sonic3KStream::queueSongAfterFade(uint8_t id){impl_->nextMusic.store(id);}
 void Sonic3KStream::cancelQueuedSong(){impl_->nextMusic.store(0);}

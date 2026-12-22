@@ -23,6 +23,7 @@ public:
     bool callSubroutine(uint32_t entry, uint32_t cycleBudget=200000);
     // Sonic 1 queues sound commands in the 68000 SMPS RAM at $FFF00A.
     void queueSound(uint8_t command);
+    void queueSfx(uint8_t command);
     Sonic1MemoryMap& memory() { return memory_; }
     const Sonic1MemoryMap& memory() const { return memory_; }
     uint64_t cycles() const {return cycles_;}
