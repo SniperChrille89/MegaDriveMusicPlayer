@@ -66,7 +66,10 @@ struct Sonic1MusicStream::Impl {
             bus.clearTrace();
             originalDac=true;
         }
-        cpu.queueSound(id);
+        // ID $00 is a sentinel for an idle sound-driver bootstrap, not a
+        // Sonic 1 sound command. Keep the 68000/Z80 engines running so a
+        // subsequent SFX ($80+) can be dispatched without starting music.
+        if(id != 0) cpu.queueSound(id);
     }
     static void put32(std::vector<uint8_t>& v,size_t at,uint32_t x){
         for(int i=0;i<4;i++)v[at+i]=uint8_t(x>>(i*8));
